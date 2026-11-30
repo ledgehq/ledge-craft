@@ -74,6 +74,11 @@ class EnvironmentCheck implements CheckInterface
                 'thresholds' => ['missingEnvVarsStatus' => $missingStatus],
             ];
 
+            $osName = OsRelease::name();
+            if ($osName !== null) {
+                $meta['osName'] = $osName;
+            }
+
             if (!empty($missing) && $missingStatus !== CheckResult::STATUS_HEALTHY) {
                 return new CheckResult(
                     $this->getName(),
