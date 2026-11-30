@@ -1,7 +1,7 @@
 {
   "name": "ledgehq/ledge-craft",
   "description": "The missing Craft CMS updater: sandbox-tested updates delivered as pull requests, plus health, uptime and scheduled task monitoring.",
-  "version": "4.17.0",
+  "version": "4.17.1",
   "type": "craft-plugin",
   "license": "proprietary",
   "support": {

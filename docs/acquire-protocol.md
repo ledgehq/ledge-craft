@@ -300,6 +300,8 @@ Earlier failed attempts of a run that then succeeded were reported by their own 
 
 No reason, detail or attempt object ever contains the upload URL's query string, the callback token or the bundle key: the URL is reduced to scheme + host + path, and the query string, its long values, the callback token and the bundle public key are replaced with `[redacted]` wherever a response or exception message echoes them.
 
+Nor does any detail contain the database password. A `dump_failed` detail is `command exited with code <n>: <stderr>`, never the backup command line (Craft's own error quotes it, password included, on PostgreSQL and for a custom `backupCommand` using `{password}`), and the configured password and any password in the DSN are replaced with `[redacted]` in every failure detail, in the Craft log line and in the exception handed back to the queue.
+
 ## Status endpoint (pull fallback)
 
 `GET /_ledge/acquire/<run_id>` with `X-Ledge-Key` header returns the run's current state (held in Craft's cache, ~24h TTL — the plugin keeps no persistent run history; Ledge is the system of record):
