@@ -41,6 +41,7 @@ src/
 │   ├── FreeformCheck.php      # Freeform error log
 │   ├── LicenseCheck.php       # License status check
 │   ├── MemoryCheck.php        # PHP memory monitoring
+│   ├── OsRelease.php          # Pure os-release reader for the environment check's osName
 │   ├── PluginVersionsCheck.php # Plugin updates check
 │   ├── QueueCheck.php         # Queue monitoring check
 │   └── Thresholds.php         # Shared degraded/unhealthy tier evaluation
