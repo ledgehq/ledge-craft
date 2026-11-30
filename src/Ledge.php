@@ -16,6 +16,7 @@ use ledgehq\craftledge\services\AcquireService;
 use ledgehq\craftledge\services\ContentService;
 use ledgehq\craftledge\services\DependenciesService;
 use ledgehq\craftledge\services\HealthService;
+use ledgehq\craftledge\services\UpdateInfoService;
 use yii\base\Event;
 
 /**
@@ -25,6 +26,7 @@ use yii\base\Event;
  * @property-read AcquireService $acquire
  * @property-read DependenciesService $dependencies
  * @property-read ContentService $content
+ * @property-read UpdateInfoService $updateInfo
  */
 class Ledge extends Plugin
 {
@@ -39,6 +41,7 @@ class Ledge extends Plugin
                 'acquire' => AcquireService::class,
                 'dependencies' => DependenciesService::class,
                 'content' => ContentService::class,
+                'updateInfo' => UpdateInfoService::class,
             ],
         ];
     }

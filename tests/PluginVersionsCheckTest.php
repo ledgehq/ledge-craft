@@ -36,6 +36,24 @@ final class PluginVersionsCheckTest extends TestCase
         $this->assertSame('expired', $meta['outdated']['hyper']['updateStatus']);
     }
 
+    public function testReleasesWithoutNotesAreStillReported(): void
+    {
+        $update = $this->update('eligible', '4.2.0');
+        $update->releases = [
+            (object) ['version' => '4.2.0', 'date' => new \DateTime('2026-11-29'), 'critical' => true, 'notes' => null],
+            (object) ['version' => '4.1.1', 'date' => null, 'critical' => false, 'notes' => '<p>Fixed a bug.</p>'],
+        ];
+
+        $this->configureApp(['formie' => $this->plugin('Formie', '4.1.0')], ['formie' => $update]);
+
+        $meta = (new PluginVersionsCheck())->run()->meta;
+
+        $this->assertSame([
+            ['version' => '4.2.0', 'date' => '2026-11-29', 'critical' => true, 'notes' => null],
+            ['version' => '4.1.1', 'date' => null, 'critical' => false, 'notes' => '<p>Fixed a bug.</p>'],
+        ], $meta['installed']['formie']['notes']);
+    }
+
     public function testEligibleUpdateStatus(): void
     {
         $this->configureApp(

@@ -117,14 +117,14 @@ class PluginVersionsCheck implements CheckInterface
     {
         $notes = [];
         foreach ($releases as $release) {
-            if ($release->notes !== null && $release->notes !== '') {
-                $notes[] = [
-                    'version' => $release->version,
-                    'date' => $release->date?->format('Y-m-d'),
-                    'critical' => $release->critical,
-                    'notes' => $release->notes,
-                ];
-            }
+            // Every release counts, notes or not: a critical release with
+            // empty notes is still the one that makes the update critical.
+            $notes[] = [
+                'version' => $release->version,
+                'date' => $release->date?->format('Y-m-d'),
+                'critical' => $release->critical,
+                'notes' => $release->notes !== null && $release->notes !== '' ? $release->notes : null,
+            ];
         }
 
         return $notes ?: null;
