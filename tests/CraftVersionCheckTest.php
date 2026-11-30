@@ -53,6 +53,24 @@ final class CraftVersionCheckTest extends TestCase
         $this->assertSame('5.4.0', $meta['current']);
     }
 
+    public function testReleasesWithoutNotesAreStillReported(): void
+    {
+        $update = $this->update('eligible', '5.5.1');
+        $update->releases = [
+            (object) ['version' => '5.5.1', 'date' => null, 'critical' => true, 'notes' => ''],
+            (object) ['version' => '5.5.0', 'date' => new \DateTime('2026-11-29'), 'critical' => false, 'notes' => '<p>Fixed a bug.</p>'],
+        ];
+
+        $this->configureApp($update);
+
+        $meta = (new CraftVersionCheck())->run()->meta;
+
+        $this->assertSame([
+            ['version' => '5.5.1', 'date' => null, 'critical' => true, 'notes' => null],
+            ['version' => '5.5.0', 'date' => '2026-11-29', 'critical' => false, 'notes' => '<p>Fixed a bug.</p>'],
+        ], $meta['notes']);
+    }
+
     public function testNonStringStatusIsNormalizedToNull(): void
     {
         $update = $this->update('eligible', '5.5.0');

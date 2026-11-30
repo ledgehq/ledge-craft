@@ -1,5 +1,10 @@
 # Release Notes for Ledge
 
+## 5.16.0 - 2026-11-30
+- Craft's update info is now refreshed at most hourly by the health poll instead of waiting for someone to open the control panel. Craft caches what its API says about available updates for 24 hours and only re-asks from the CP, so a site nobody logs into kept reporting a release as ordinary for up to a day after its developer flagged it `[CRITICAL]`. The refresh runs after the health response has been sent (php-fpm and FrankenPHP, via `fastcgi_finish_request()`), so a slow or unreachable API never delays a poll; that poll reports the cached info and the next one reports the refreshed info. On servers without `fastcgi_finish_request()` nothing changes and Craft's own daily refresh stands
+- The refresh is skipped while Craft's info is under an hour old, and when the version checks found Craft's cache empty and fetched it themselves. Only one refresh runs at a time (Craft mutex `ledge-update-info-refresh`), a failed or empty answer is never cached (Craft's own refresh caches an empty result for five minutes, which would hide every pending update) and backs off for 15 minutes, and a failing cache never costs the poll its answer
+- The `craftVersion` and `plugins` checks now report every pending release in `notes`, including releases with empty release notes (their `notes` is `null`). A critical release with no notes was previously left out, so Ledge couldn't tell which release made the update critical
+
 ## 5.15.0 - 2026-11-30
 - Added the plugin icon (`src/icon.svg`): the Ledge wordmark in cream on the orange square. Craft shows it in the control panel under Settings → Plugins, and the Plugin Store uses it for the listing. No code or behavior change
 
