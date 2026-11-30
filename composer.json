@@ -1,6 +1,6 @@
 {
   "name": "ledgehq/ledge-craft",
-  "description": "Health, uptime, and compliance monitoring for your Craft CMS sites.",
+  "description": "The missing Craft CMS updater: sandbox-tested updates delivered as pull requests, plus health, uptime and scheduled task monitoring.",
   "version": "5.15.0",
   "type": "craft-plugin",
   "license": "proprietary",
