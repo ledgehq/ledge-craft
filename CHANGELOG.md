@@ -1,5 +1,10 @@
 # Release Notes for Ledge
 
+## 5.17.1 - 2026-11-30
+- Fixed (security): a failed database dump during an acquire run put Craft's backup error into the `acquire.failed` `detail`, the Craft log and the queue's error column. That error quotes the whole backup command, which on PostgreSQL begins `PGPASSWORD='<password>' pg_dump …` (Craft only redacts the double-quoted form), so any `pg_dump` failure sent the database password to Ledge in plaintext and wrote it to the site's logs. Default MySQL was not affected (`--defaults-file`); a custom `backupCommand` using `{password}` was, on either driver
+- **Behavior change:** a `dump_failed` `detail` is now `command exited with code <n>: <stderr>` and never includes the command line. The reason code is unchanged
+- The configured database password, and one carried in the DSN, are replaced with `[redacted]` in every failure `detail`, raw or in the quote-escaped form Craft puts on a command line. A failure whose message named the password, at any step including `unexpected_error`, is rethrown to the queue as an `AcquireException` with the redacted text, so the queue table and Craft's exception log do not carry it either
+
 ## 5.17.0 - 2026-11-30
 - The `environment` check now reports the server's distribution as `osName` (for example `Ubuntu 24.04.2 LTS` or `Debian GNU/Linux 12 (bookworm)`), so Ledge can show which OS release a site runs on instead of only its kernel. `os` is unchanged and still carries the kernel string (`Linux 6.8.0-45-generic`)
 - The name is `PRETTY_NAME` from `/etc/os-release`, or `NAME` and `VERSION` when there is no pretty name; `/usr/lib/os-release` is read only when `/etc/os-release` does not exist. `osName` is left out of the check entirely when there is nothing to report: a host with no os-release file (macOS, Windows), a file PHP may not read (`open_basedir`, in which case the fallback file is not read either), a file over 64 KB, a file that names nothing, or a name that is not valid UTF-8 or contains control characters. A failed read leaves the check's status, `missing` and `output` exactly as they were, and its warnings never reach the site's error handler

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ledgehq\craftledge\jobs;
 
 use Craft;
+use craft\helpers\Db;
 use craft\queue\BaseJob;
 use ledgehq\craftledge\acquire\AcquireException;
 use ledgehq\craftledge\acquire\BackupResultBuilder;
@@ -13,6 +14,7 @@ use ledgehq\craftledge\acquire\BundleResult;
 use ledgehq\craftledge\acquire\BundleUploader;
 use ledgehq\craftledge\acquire\CallbackClient;
 use ledgehq\craftledge\acquire\CallbackPayloads;
+use ledgehq\craftledge\acquire\DatabaseSecretRedactor;
 use ledgehq\craftledge\acquire\ManifestBuilder;
 use ledgehq\craftledge\acquire\Preflight;
 use ledgehq\craftledge\acquire\TempWorkspace;
@@ -49,6 +51,7 @@ class AcquireBundleJob extends BaseJob
         $service = Ledge::getInstance()->acquire;
         $callbacks = $service->createCallbackClient($this->callbackUrl, $this->callbackToken);
         $workspace = new TempWorkspace(Craft::$app->getPath()->getRuntimePath() . '/ledge', $this->runId);
+        $secrets = $this->databaseSecrets();
         $step = 'preflight';
         $dumpDurationMs = null;
         $encryptDurationMs = null;
@@ -67,7 +70,7 @@ class AcquireBundleJob extends BaseJob
             $service->transition($this->runId, AcquireService::STATUS_RUNNING, $step);
             $dumpPath = $workspace->path('dump.sql');
             $dumpStart = microtime(true);
-            $this->createDump($dumpPath);
+            $this->createDump($dumpPath, $secrets);
             $dumpDurationMs = (int)round((microtime(true) - $dumpStart) * 1000);
             $this->setProgress($queue, 0.5);
             $callbacks->send(CallbackClient::EVENT_PROGRESS, $step);
@@ -113,6 +116,7 @@ class AcquireBundleJob extends BaseJob
                 $upload,
             ));
         } catch (Throwable $e) {
+            $e = $this->withoutDatabaseSecrets($e, $secrets);
             $reason = $e instanceof AcquireException ? $e->reason : 'unexpected_error';
             $detail = $e instanceof AcquireException ? $e->detail : $e->getMessage();
             $upload = $e instanceof AcquireException && ($e->context['upload'] ?? null) instanceof UploadDiagnostics ? $e->context['upload'] : null;
@@ -177,13 +181,47 @@ class AcquireBundleJob extends BaseJob
         $preflight->run();
     }
 
-    private function createDump(string $dumpPath): void
+    private function createDump(string $dumpPath, DatabaseSecretRedactor $secrets): void
     {
         try {
             Craft::$app->getDb()->backupTo($dumpPath);
         } catch (Throwable $e) {
-            throw new AcquireException('dump_failed', 500, $e->getMessage());
+            throw new AcquireException('dump_failed', 500, $secrets->describe($e));
         }
+    }
+
+    /**
+     * The passwords Craft may put on a backup command line: the configured
+     * one and, on PostgreSQL, one carried in the DSN.
+     */
+    private function databaseSecrets(): DatabaseSecretRedactor
+    {
+        try {
+            $db = Craft::$app->getDb();
+            $parsed = Db::parseDsn((string)$db->dsn);
+
+            return new DatabaseSecretRedactor([$db->password, is_array($parsed) ? ($parsed['password'] ?? null) : null]);
+        } catch (Throwable) {
+            return new DatabaseSecretRedactor([]);
+        }
+    }
+
+    /**
+     * The failure is rethrown into Craft's queue, which logs its message and
+     * stores it in the queue table, so an exception whose message names a
+     * database credential is replaced, not only redacted in the callback.
+     */
+    private function withoutDatabaseSecrets(Throwable $e, DatabaseSecretRedactor $secrets): Throwable
+    {
+        if ($e instanceof AcquireException) {
+            $detail = $e->detail === null ? null : $secrets->redact($e->detail);
+
+            return $detail === $e->detail ? $e : new AcquireException($e->reason, $e->httpStatus, $detail, $e->context);
+        }
+
+        $detail = $secrets->describe($e);
+
+        return $detail === $e->getMessage() ? $e : new AcquireException('unexpected_error', 500, $detail);
     }
 
     /**
