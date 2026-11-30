@@ -1,6 +1,6 @@
 # Ledge
 
-Health, uptime, and compliance monitoring for your Craft CMS sites.
+The missing Craft CMS updater: sandbox-tested updates delivered as pull requests, plus health, uptime and scheduled task monitoring.
 
 ## Requirements
 
@@ -49,6 +49,12 @@ curl -H "X-Ledge-Key: your-secret-key" https://your-site.com/_ledge/health
 
 The header is the only accepted method by default, which keeps the key out of URLs and access logs. The header name is configurable with `keyHeader` (or `LEDGE_KEY_HEADER`). If a client cannot send headers, set `allowQueryKey` to `true` (or `LEDGE_ALLOW_QUERY_KEY=true`) to also accept a `?key=` query parameter; the parameter name is configurable with `queryKeyParam`.
 
+### Connect the site to Ledge
+
+Add the site in [Ledge](https://my.ledgehq.app) with a health check. The health check URL fills in as your site's URL followed by `/_ledge/health`; paste the key from above as its secret key and save. The [install guide](https://ledgehq.app/docs/craft/install) walks through it, including turning on update runs and backups.
+
+The endpoint is plain JSON behind the key, so your own monitoring can poll it as well. It answers `200` when the site is healthy or degraded and `503` when any check is unhealthy. A missing or wrong key gets `401`.
+
 ### Options
 
 Every threshold, status level, endpoint path, and toggle is configurable. The annotated list of options with their defaults lives in [src/config.php](src/config.php). To customise, copy it to `config/ledge.php` in your project, or run:
@@ -96,7 +102,7 @@ Every check echoes the values it actually used under a `thresholds` key in its r
 | `environment` | Env vars referenced from config files that are not defined |
 | `formie` | Failed Formie notifications (when Formie is installed) |
 | `freeform` | Freeform error log lines (when Freeform is installed) |
-| `phpVersion` | Support phase of the running PHP branch (`active`, `security`, `eol`) against php.net's release calendar, and days until its end of life (`unhealthy` within 90 by default) |
+| `phpVersion` | Support phase of the running PHP branch (`active`, `security`, `eol`) against php.net's release calendar, and days until its end of life (`degraded` within 180 and `unhealthy` within 90 by default) |
 
 Turn a check off with `enabledChecks` or `LEDGE_DISABLED_CHECKS`.
 
