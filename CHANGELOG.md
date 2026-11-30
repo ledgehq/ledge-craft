@@ -1,5 +1,9 @@
 # Release Notes for Ledge
 
+## 4.15.0 - 2026-11-30
+- Added the plugin icon (`src/icon.svg`): the Ledge wordmark in cream on the orange square. Craft shows it in the control panel under Settings → Plugins, and the Plugin Store uses it for the listing. No code or behavior change
+- Same as 5.15.0
+
 ## 4.14.0 - 2026-11-24
 - **Behavior change:** the acquire bundle upload is retried instead of failing the run on the first error, for every profile. Transport failures with no response (connect errors, resets, timeouts) and HTTP `408`, `429`, `500`, `502`, `503` and `504` are retried, up to 5 attempts in all, waiting 2s, 6s, 18s and 54s, each with ±25% jitter (about 80s in all); a longer `Retry-After` (seconds or HTTP-date) is honoured up to 60s. `413` (`bundle_too_large`), `409` (`run_already_finished`) and every other status, including `403` and `501` (`upload_failed`), stay terminal with the same reason codes. Each attempt reopens the already-encrypted bundle and sends the whole body with the same `Content-Length`; nothing is re-dumped or re-encrypted
 - Retries fit inside the upload URL's validity: the job records when the command was accepted (`acceptedAt`, set in `AcquireService`), no retry starts at or after accepted + 55 minutes (`AcquireBundleJob::UPLOAD_DEADLINE_SECONDS`), and each attempt's timeout is clipped to `max(30s, min(600s, time left))`. Jobs queued before upgrading carry no accepted time and upload without the deadline. Independently, no new attempt starts once the time since the first one began would exceed 600s. A run that gives up says why in its `detail`, e.g. `upload target responded with HTTP 503 after 5 attempts`
