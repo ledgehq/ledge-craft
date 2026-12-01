@@ -39,7 +39,6 @@ class HealthController extends Controller
     public function actionIndex(): Response
     {
         $updateInfo = Ledge::getInstance()->updateInfo;
-        $updatesWereCached = $this->updatesWereCached();
 
         $healthData = Ledge::getInstance()->health->runChecks();
 
@@ -47,7 +46,7 @@ class HealthController extends Controller
             $healthData['status'] === 'unhealthy' ? 503 : 200
         );
 
-        if (!$this->shouldRefreshAfterResponse($updateInfo, $updatesWereCached)) {
+        if (!$this->shouldRefreshAfterResponse($updateInfo)) {
             return $this->asJson($healthData);
         }
 
@@ -61,30 +60,24 @@ class HealthController extends Controller
     }
 
     /**
-     * Whether Craft already had update info cached before the checks ran.
-     * Without it, the version checks fetch it themselves, so this poll
-     * already carries fresh data.
-     */
-    private function updatesWereCached(): bool
-    {
-        try {
-            return Craft::$app->getUpdates()->getIsUpdateInfoCached();
-        } catch (Throwable) {
-            return true;
-        }
-    }
-
-    /**
      * A refresh runs after the response only where PHP can actually hand
      * the response over first (php-fpm, FrankenPHP); elsewhere the poll
      * would wait on Craft's API, so Craft's own daily refresh stands. A
      * failing cache never costs the poll its answer.
      */
-    private function shouldRefreshAfterResponse(UpdateInfoService $updateInfo, bool $updatesWereCached): bool
+    private function shouldRefreshAfterResponse(UpdateInfoService $updateInfo): bool
     {
         try {
-            if (!$updatesWereCached) {
+            // When the version checks found nothing cached they asked
+            // Craft's API themselves. An answer is this hour's refresh; a
+            // failure starts the backoff, so the refresh below doesn't ask
+            // again a moment after the API just failed.
+            $fetched = UpdateInfoService::fetchOutcome();
+
+            if ($fetched === true) {
                 $updateInfo->markRefreshed();
+            } elseif ($fetched === false) {
+                $updateInfo->markFailed();
             }
 
             return function_exists('fastcgi_finish_request') && $updateInfo->isStale();

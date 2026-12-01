@@ -148,7 +148,69 @@ final class PluginVersionsCheckTest extends TestCase
         };
     }
 
-    private function configureApp(array $plugins, ?array $pluginUpdates): void
+    public function testUpdatesAreKnownWhenCraftAnswered(): void
+    {
+        $this->configureApp(
+            ['hyper' => $this->plugin('Hyper', '1.2.0')],
+            ['hyper' => $this->update('eligible', '1.3.0')],
+            ['cms' => ['releases' => []]],
+        );
+
+        $this->assertTrue((new PluginVersionsCheck())->run()->meta['updatesKnown']);
+    }
+
+    public function testUpdatesAreUnknownWhenCraftCachedAnEmptyAnswer(): void
+    {
+        // Craft's API was unreachable: its lookup returns no plugins at all
+        // and caches that empty answer, which reads like "nothing pending".
+        $this->configureApp(['hyper' => $this->plugin('Hyper', '1.2.0')], [], []);
+
+        $meta = (new PluginVersionsCheck())->run()->meta;
+
+        $this->assertFalse($meta['updatesKnown']);
+        $this->assertFalse($meta['installed']['hyper']['hasUpdate']);
+        $this->assertSame('1.2.0', $meta['installed']['hyper']['version']);
+    }
+
+    public function testUpdatesAreUnknownWhenTheLookupThrows(): void
+    {
+        $this->configureApp(['hyper' => $this->plugin('Hyper', '1.2.0')], null);
+
+        $this->assertFalse((new PluginVersionsCheck())->run()->meta['updatesKnown']);
+    }
+
+    public function testNothingCachedAndAnAnswerFromTheApiIsKnown(): void
+    {
+        $this->configureApp(
+            ['hyper' => $this->plugin('Hyper', '1.2.0')],
+            ['hyper' => $this->update('eligible', '1.3.0')],
+            false,
+            ['cms' => ['releases' => []]],
+        );
+
+        $meta = (new PluginVersionsCheck())->run()->meta;
+
+        $this->assertTrue($meta['updatesKnown']);
+        $this->assertSame('1.3.0', $meta['installed']['hyper']['latestVersion']);
+    }
+
+    public function testNothingCachedAndAFailingApiIsUnknown(): void
+    {
+        // Craft's API fails on the spot: no plugin has an update entry, and
+        // that must not read as every plugin being up to date.
+        $this->configureApp(['hyper' => $this->plugin('Hyper', '1.2.0')], [], false, new RuntimeException('Connection timed out'));
+
+        $meta = (new PluginVersionsCheck())->run()->meta;
+
+        $this->assertFalse($meta['updatesKnown']);
+        $this->assertFalse($meta['installed']['hyper']['hasUpdate']);
+    }
+
+    /**
+     * @param mixed $cached what Craft's cache holds for its update info: `false` for nothing, `[]` for the empty answer it caches when its API can't be reached
+     * @param mixed $api what Craft's API answers when nothing is cached: the update data, or the exception it throws
+     */
+    private function configureApp(array $plugins, ?array $pluginUpdates, mixed $cached = ['cms' => ['releases' => []]], mixed $api = []): void
     {
         $pluginsService = new class($plugins) {
             public function __construct(private readonly array $plugins)
@@ -162,6 +224,8 @@ final class PluginVersionsCheckTest extends TestCase
         };
 
         $updatesService = new class($pluginUpdates) {
+            public string $cacheKey = 'updates';
+
             public function __construct(private readonly ?array $pluginUpdates)
             {
             }
@@ -178,13 +242,52 @@ final class PluginVersionsCheckTest extends TestCase
                     }
                 };
             }
+
+            public function cacheUpdates(array $updateData): object
+            {
+                return $this->getUpdates(false);
+            }
         };
 
-        Craft::$app = new class($pluginsService, $updatesService) {
+        Craft::$app = new class($pluginsService, $updatesService, $cached, $api) {
             public function __construct(
                 private readonly object $plugins,
                 private readonly object $updates,
+                private readonly mixed $cached,
+                private readonly mixed $api,
             ) {
+            }
+
+            public function getApi(): object
+            {
+                return new class($this->api) {
+                    public function __construct(private readonly mixed $api)
+                    {
+                    }
+
+                    public function getUpdates(): mixed
+                    {
+                        if ($this->api instanceof RuntimeException) {
+                            throw $this->api;
+                        }
+
+                        return $this->api;
+                    }
+                };
+            }
+
+            public function getCache(): object
+            {
+                return new class($this->cached) {
+                    public function __construct(private readonly mixed $cached)
+                    {
+                    }
+
+                    public function get(string $key): mixed
+                    {
+                        return $key === 'updates' ? $this->cached : false;
+                    }
+                };
             }
 
             public function getPlugins(): object

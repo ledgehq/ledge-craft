@@ -16,14 +16,14 @@ final class UpdateInfoServiceTest extends TestCase
 
     private ArrayCache $cache;
 
-    /** @var array{api: mixed, cached: array<int, array<mixed>>, mutexFree: bool, released: int} */
+    /** @var array{api: mixed, apiCalls: int, cached: array<int, array<mixed>>, mutexFree: bool, released: int, onCraftRead: ?\Closure} */
     private array $state;
 
     protected function setUp(): void
     {
         $this->previousApp = Craft::$app;
         $this->cache = new ArrayCache();
-        $this->state = ['api' => ['cms' => ['releases' => []]], 'cached' => [], 'mutexFree' => true, 'released' => 0];
+        $this->state = ['api' => ['cms' => ['releases' => []]], 'apiCalls' => 0, 'cached' => [], 'mutexFree' => true, 'released' => 0, 'onCraftRead' => null];
         $this->configureApp();
     }
 
@@ -119,6 +119,98 @@ final class UpdateInfoServiceTest extends TestCase
         $this->assertSame(0, $this->state['released']);
     }
 
+    public function testACachedAnswerIsKnownWithoutAskingTheApi(): void
+    {
+        $this->cache->set('updates', ['cms' => ['releases' => []]]);
+
+        [$updates, $known] = UpdateInfoService::lookup();
+
+        $this->assertTrue($known);
+        $this->assertSame(['cms' => ['releases' => []]], $updates->data);
+        $this->assertSame(0, $this->state['apiCalls']);
+        $this->assertNull(UpdateInfoService::fetchOutcome());
+    }
+
+    public function testACachedEmptyAnswerIsUnknown(): void
+    {
+        // What Craft caches for five minutes when its API can't be reached.
+        $this->cache->set('updates', []);
+
+        [, $known] = UpdateInfoService::lookup();
+
+        $this->assertFalse($known);
+        $this->assertSame(0, $this->state['apiCalls']);
+        $this->assertNull(UpdateInfoService::fetchOutcome());
+    }
+
+    public function testNothingCachedAsksTheApiAndKnowsItsAnswer(): void
+    {
+        [$updates, $known] = UpdateInfoService::lookup();
+
+        $this->assertTrue($known);
+        $this->assertSame(['cms' => ['releases' => []]], $updates->data);
+        $this->assertSame([['cms' => ['releases' => []]]], $this->state['cached']);
+        $this->assertTrue(UpdateInfoService::fetchOutcome());
+    }
+
+    public function testNothingCachedAndAFailingApiIsUnknown(): void
+    {
+        $this->state['api'] = new RuntimeException('Connection timed out');
+
+        [$updates, $known] = UpdateInfoService::lookup();
+
+        $this->assertFalse($known);
+        $this->assertSame([], $updates->data);
+        // Cached the way Craft caches a failed lookup.
+        $this->assertSame([[]], $this->state['cached']);
+        $this->assertFalse(UpdateInfoService::fetchOutcome());
+    }
+
+    public function testNothingCachedAndAnEmptyApiAnswerIsUnknown(): void
+    {
+        $this->state['api'] = [];
+
+        $this->assertFalse(UpdateInfoService::lookup()[1]);
+        $this->assertFalse(UpdateInfoService::fetchOutcome());
+    }
+
+    public function testACacheEmptiedWhileCraftReadItIsUnknown(): void
+    {
+        // A failed refresh elsewhere replaces good info with the empty
+        // answer between this lookup's read and Craft's own.
+        $this->cache->set('updates', ['cms' => ['releases' => []]]);
+        $this->state['onCraftRead'] = fn() => $this->cache->set('updates', []);
+
+        [$updates, $known] = UpdateInfoService::lookup();
+
+        $this->assertSame([], $updates->data);
+        $this->assertFalse($known);
+    }
+
+    public function testOneLookupServesTheWholeRequest(): void
+    {
+        // This cache keeps nothing Craft writes (the fake only records it),
+        // so a second lookup could only repeat the API call.
+        $first = UpdateInfoService::lookup();
+        $second = UpdateInfoService::lookup();
+
+        $this->assertSame($first, $second);
+        $this->assertSame(1, $this->state['apiCalls']);
+    }
+
+    public function testNoLookupMeansNoFetchOutcome(): void
+    {
+        $this->assertNull(UpdateInfoService::fetchOutcome());
+    }
+
+    public function testMarkFailedStartsTheBackoff(): void
+    {
+        (new UpdateInfoService())->markFailed();
+
+        $this->assertIsInt($this->cache->get(UpdateInfoService::FAILED_AT_KEY));
+        $this->assertFalse((new UpdateInfoService())->isStale());
+    }
+
     private function configureApp(): void
     {
         $state = &$this->state;
@@ -164,6 +256,8 @@ final class UpdateInfoServiceTest extends TestCase
 
                     public function getUpdates(): mixed
                     {
+                        $this->state['apiCalls']++;
+
                         if ($this->state['api'] instanceof RuntimeException) {
                             throw $this->state['api'];
                         }
@@ -175,15 +269,29 @@ final class UpdateInfoServiceTest extends TestCase
 
             public function getUpdates(): object
             {
-                return new class($this->state) {
+                return new class($this->cache, $this->state) {
+                    public string $cacheKey = 'updates';
+
                     /** @param array<string, mixed> $state */
-                    public function __construct(private array &$state)
+                    public function __construct(private ArrayCache $cache, private array &$state)
                     {
                     }
 
-                    public function cacheUpdates(array $updateData): void
+                    /** Craft's own read of its cache, as getUpdates(false) does on a hit. */
+                    public function getUpdates(bool $refresh): object
+                    {
+                        if ($this->state['onCraftRead'] !== null) {
+                            ($this->state['onCraftRead'])();
+                        }
+
+                        return (object) ['data' => $this->cache->get($this->cacheKey)];
+                    }
+
+                    public function cacheUpdates(array $updateData): object
                     {
                         $this->state['cached'][] = $updateData;
+
+                        return (object) ['data' => $updateData];
                     }
                 };
             }

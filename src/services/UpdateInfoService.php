@@ -6,6 +6,7 @@ namespace ledgehq\craftledge\services;
 
 use Craft;
 use Throwable;
+use WeakMap;
 use yii\base\Component;
 
 /**
@@ -34,6 +35,13 @@ class UpdateInfoService extends Component
     private const MUTEX_NAME = 'ledge-update-info-refresh';
 
     /**
+     * What lookup() found, per application instance (one per request).
+     *
+     * @var WeakMap<object, array{updates: object, known: bool, fetched: ?bool}>|null
+     */
+    private static ?WeakMap $lookups = null;
+
+    /**
      * Whether a refresh is due: the info is older than an hour (or was never
      * refreshed by Ledge) and no attempt failed in the last 15 minutes.
      */
@@ -53,6 +61,73 @@ class UpdateInfoService extends Component
     }
 
     /**
+     * Craft's update info, and whether it is a real answer.
+     *
+     * When Craft's API can't be reached, its own lookup hands back an empty
+     * answer (and caches it for five minutes) that reads exactly like
+     * "nothing is pending". The version checks report that as
+     * `updatesKnown: false`, so Ledge keeps what the last good poll knew
+     * instead of dropping every pending update.
+     *
+     * The verdict comes from the data the answer is built from, never from
+     * a later look at the cache: the cached array when Craft has one, and
+     * otherwise the API call Craft would make, made here so its outcome is
+     * seen first-hand (which also holds on a cache that keeps nothing).
+     * Both version checks share one lookup per request.
+     *
+     * @return array{0: \craft\models\Updates, 1: bool} the update info, and whether it is known
+     */
+    public static function lookup(): array
+    {
+        $app = Craft::$app;
+        self::$lookups ??= new WeakMap();
+
+        if (isset(self::$lookups[$app])) {
+            return [self::$lookups[$app]['updates'], self::$lookups[$app]['known']];
+        }
+
+        $updates = $app->getUpdates();
+        $cache = $app->getCache();
+        $cached = $cache->get($updates->cacheKey);
+        $fetched = null;
+
+        if ($cached === false) {
+            try {
+                $data = $app->getApi()->getUpdates();
+            } catch (Throwable $e) {
+                Craft::warning("Couldn't get updates: " . $e->getMessage(), __METHOD__);
+                $data = [];
+            }
+
+            $model = $updates->cacheUpdates($data);
+            $known = $fetched = $data !== [];
+        } else {
+            $model = $updates->getUpdates(false);
+
+            // Craft builds that from its own read of the cache. A failed
+            // refresh elsewhere can empty the cache between the two reads,
+            // so an empty answer at either end leaves the info unknown.
+            $known = $cached !== [] && $cache->get($updates->cacheKey) !== [];
+        }
+
+        self::$lookups[$app] = ['updates' => $model, 'known' => $known, 'fetched' => $fetched];
+
+        return [$model, $known];
+    }
+
+    /**
+     * How the lookup's own API call went this request: true when Craft's
+     * API answered, false when it didn't, null when nothing was fetched
+     * (the info was already cached, or no version check ran).
+     */
+    public static function fetchOutcome(): ?bool
+    {
+        $app = Craft::$app;
+
+        return self::$lookups !== null && isset(self::$lookups[$app]) ? self::$lookups[$app]['fetched'] : null;
+    }
+
+    /**
      * Record that the update info was just fetched, as when the version
      * checks found Craft's cache empty and fetched it themselves.
      */
@@ -61,6 +136,15 @@ class UpdateInfoService extends Component
         $cache = Craft::$app->getCache();
         $cache->set(self::REFRESHED_AT_KEY, time(), 0);
         $cache->delete(self::FAILED_AT_KEY);
+    }
+
+    /**
+     * Record that Craft's API just failed to answer, so the next attempt
+     * waits out the backoff instead of following straight behind.
+     */
+    public function markFailed(): void
+    {
+        Craft::$app->getCache()->set(self::FAILED_AT_KEY, time(), self::FAILURE_BACKOFF_SECONDS);
     }
 
     /**
@@ -79,8 +163,6 @@ class UpdateInfoService extends Component
             return false;
         }
 
-        $cache = Craft::$app->getCache();
-
         try {
             // Another poll may have refreshed (or failed) while this one
             // waited its turn.
@@ -91,7 +173,7 @@ class UpdateInfoService extends Component
             $updateData = Craft::$app->getApi()->getUpdates();
 
             if (!is_array($updateData) || $updateData === []) {
-                $cache->set(self::FAILED_AT_KEY, time(), self::FAILURE_BACKOFF_SECONDS);
+                $this->markFailed();
 
                 return false;
             }
@@ -102,7 +184,7 @@ class UpdateInfoService extends Component
             return true;
         } catch (Throwable $e) {
             Craft::warning('Ledge could not refresh update info: ' . $e->getMessage(), __METHOD__);
-            $cache->set(self::FAILED_AT_KEY, time(), self::FAILURE_BACKOFF_SECONDS);
+            $this->markFailed();
 
             return false;
         } finally {

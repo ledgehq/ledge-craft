@@ -1,5 +1,10 @@
 # Release Notes for Ledge
 
+## 5.18.0 - 2026-12-01
+- The `craftVersion` and `plugins` checks now report `updatesKnown`: `false` when Craft could not say what is pending on this poll, `true` otherwise. When Craft's API can't be reached, its update lookup returns an empty answer (and caches it for five minutes) that reads exactly like "nothing is pending", so every pending and critical update disappeared from the site's report until the API came back. With the flag, Ledge keeps what the last good poll knew. `hasUpdate`, `latestVersion`, `isCritical` and `notes` are reported as before
+- `updatesKnown` is decided from the same data the checks report, once per request: `false` when Craft's cache holds that empty answer, when nothing was cached and Craft's API failed to answer, or when the lookup threw. When nothing is cached the checks now make the API call Craft would have made, so they see first-hand whether it answered, which also holds on a cache that keeps nothing
+- A poll whose version checks asked Craft's API and got no answer no longer counts as a refresh of Craft's update info. It starts the 15-minute failure backoff instead, so the refresh after the response doesn't repeat a call that failed a moment earlier
+
 ## 5.17.1 - 2026-11-30
 - Fixed (security): a failed database dump during an acquire run put Craft's backup error into the `acquire.failed` `detail`, the Craft log and the queue's error column. That error quotes the whole backup command, which on PostgreSQL begins `PGPASSWORD='<password>' pg_dump …` (Craft only redacts the double-quoted form), so any `pg_dump` failure sent the database password to Ledge in plaintext and wrote it to the site's logs. Default MySQL was not affected (`--defaults-file`); a custom `backupCommand` using `{password}` was, on either driver
 - **Behavior change:** a `dump_failed` `detail` is now `command exited with code <n>: <stderr>` and never includes the command line. The reason code is unchanged
