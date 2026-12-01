@@ -6,6 +6,7 @@ namespace ledgehq\craftledge\checks;
 
 use Craft;
 use ledgehq\craftledge\Ledge;
+use ledgehq\craftledge\services\UpdateInfoService;
 use Throwable;
 
 class PluginVersionsCheck implements CheckInterface
@@ -30,9 +31,10 @@ class PluginVersionsCheck implements CheckInterface
         $plugins = Craft::$app->getPlugins()->getAllPlugins();
 
         try {
-            $updates = Craft::$app->getUpdates()->getUpdates(false);
+            [$updates, $updatesKnown] = UpdateInfoService::lookup();
         } catch (Throwable) {
             $updates = null;
+            $updatesKnown = false;
         }
 
         $pluginData = [];
@@ -93,6 +95,9 @@ class PluginVersionsCheck implements CheckInterface
         $meta = [
             'installed' => $pluginData,
             'outdated' => $outdated,
+            // False when Craft couldn't say what is pending this poll, so
+            // "no update" above means "unknown", not "up to date".
+            'updatesKnown' => $updatesKnown,
             'thresholds' => [
                 'updateAvailableStatus' => $updateAvailableStatus,
                 'criticalUpdateStatus' => $criticalUpdateStatus,

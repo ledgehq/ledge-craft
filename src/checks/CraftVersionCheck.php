@@ -7,6 +7,7 @@ namespace ledgehq\craftledge\checks;
 use Craft;
 use craft\helpers\App;
 use ledgehq\craftledge\Ledge;
+use ledgehq\craftledge\services\UpdateInfoService;
 use Throwable;
 
 class CraftVersionCheck implements CheckInterface
@@ -27,7 +28,7 @@ class CraftVersionCheck implements CheckInterface
         }
 
         try {
-            $updates = Craft::$app->getUpdates()->getUpdates(false);
+            [$updates, $updatesKnown] = UpdateInfoService::lookup();
             $craftUpdates = $updates->cms;
 
             $status = $craftUpdates->status ?? null;
@@ -54,6 +55,7 @@ class CraftVersionCheck implements CheckInterface
                 'isCritical' => false,
                 'notes' => null,
                 'updateStatus' => null,
+                'updatesKnown' => false,
             ]);
         }
 
@@ -69,6 +71,9 @@ class CraftVersionCheck implements CheckInterface
             'isCritical' => $isCritical,
             'notes' => $notes,
             'updateStatus' => $updateStatus,
+            // False when Craft couldn't say what is pending this poll, so
+            // "no update" above means "unknown", not "up to date".
+            'updatesKnown' => $updatesKnown,
             'thresholds' => [
                 'updateAvailableStatus' => $updateAvailableStatus,
                 'criticalUpdateStatus' => $criticalUpdateStatus,

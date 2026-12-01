@@ -51,6 +51,69 @@ final class CraftVersionCheckTest extends TestCase
         $this->assertNull($meta['updateStatus']);
         $this->assertFalse($meta['hasUpdate']);
         $this->assertSame('5.4.0', $meta['current']);
+        $this->assertFalse($meta['updatesKnown']);
+    }
+
+    public function testUpdatesAreKnownWhenCraftAnswered(): void
+    {
+        $this->configureApp($this->update('eligible', '5.5.0'), ['cms' => ['releases' => []]]);
+
+        $this->assertTrue((new CraftVersionCheck())->run()->meta['updatesKnown']);
+    }
+
+    public function testUpdatesAreUnknownWhenCraftCachedAnEmptyAnswer(): void
+    {
+        // Craft's API was unreachable: its lookup caches an empty answer,
+        // which reads like "nothing pending".
+        $nothingPending = new class() {
+            public mixed $status = 'eligible';
+
+            public array $releases = [];
+
+            public function getHasReleases(): bool
+            {
+                return false;
+            }
+        };
+
+        $this->configureApp($nothingPending, []);
+
+        $meta = (new CraftVersionCheck())->run()->meta;
+
+        $this->assertFalse($meta['updatesKnown']);
+        $this->assertFalse($meta['hasUpdate']);
+        $this->assertSame('5.4.0', $meta['current']);
+    }
+
+    public function testNothingCachedAndAnAnswerFromTheApiIsKnown(): void
+    {
+        $this->configureApp($this->update('eligible', '5.5.0'), false, ['cms' => ['releases' => []]]);
+
+        $meta = (new CraftVersionCheck())->run()->meta;
+
+        $this->assertTrue($meta['updatesKnown']);
+        $this->assertSame('5.5.0', $meta['latest']);
+    }
+
+    public function testNothingCachedAndAFailingApiIsUnknown(): void
+    {
+        $nothingPending = new class() {
+            public mixed $status = 'eligible';
+
+            public array $releases = [];
+
+            public function getHasReleases(): bool
+            {
+                return false;
+            }
+        };
+
+        $this->configureApp($nothingPending, false, new RuntimeException('Connection timed out'));
+
+        $meta = (new CraftVersionCheck())->run()->meta;
+
+        $this->assertFalse($meta['updatesKnown']);
+        $this->assertFalse($meta['hasUpdate']);
     }
 
     public function testReleasesWithoutNotesAreStillReported(): void
@@ -117,9 +180,15 @@ final class CraftVersionCheckTest extends TestCase
         };
     }
 
-    private function configureApp(?object $cmsUpdate): void
+    /**
+     * @param mixed $cached what Craft's cache holds for its update info: `false` for nothing, `[]` for the empty answer it caches when its API can't be reached
+     * @param mixed $api what Craft's API answers when nothing is cached: the update data, or the exception it throws
+     */
+    private function configureApp(?object $cmsUpdate, mixed $cached = ['cms' => ['releases' => []]], mixed $api = []): void
     {
         $updatesService = new class($cmsUpdate) {
+            public string $cacheKey = 'updates';
+
             public function __construct(private readonly ?object $cmsUpdate)
             {
             }
@@ -136,11 +205,51 @@ final class CraftVersionCheckTest extends TestCase
                     }
                 };
             }
+
+            public function cacheUpdates(array $updateData): object
+            {
+                return $this->getUpdates(false);
+            }
         };
 
-        Craft::$app = new class($updatesService) {
-            public function __construct(private readonly object $updates)
+        Craft::$app = new class($updatesService, $cached, $api) {
+            public function __construct(
+                private readonly object $updates,
+                private readonly mixed $cached,
+                private readonly mixed $api,
+            ) {
+            }
+
+            public function getApi(): object
             {
+                return new class($this->api) {
+                    public function __construct(private readonly mixed $api)
+                    {
+                    }
+
+                    public function getUpdates(): mixed
+                    {
+                        if ($this->api instanceof RuntimeException) {
+                            throw $this->api;
+                        }
+
+                        return $this->api;
+                    }
+                };
+            }
+
+            public function getCache(): object
+            {
+                return new class($this->cached) {
+                    public function __construct(private readonly mixed $cached)
+                    {
+                    }
+
+                    public function get(string $key): mixed
+                    {
+                        return $key === 'updates' ? $this->cached : false;
+                    }
+                };
             }
 
             public function getVersion(): string
