@@ -2,6 +2,10 @@
 
 The missing Craft CMS updater: sandbox-tested updates delivered as pull requests, plus health, uptime and scheduled task monitoring.
 
+[![Watch a 14-minute walkthrough of Ledge](https://cdn.loom.com/sessions/thumbnails/46a9abc660cf4a4da0d36486683657fe-87525073fd5a9e5b.gif)](https://www.loom.com/share/46a9abc660cf4a4da0d36486683657fe)
+
+[Watch a 14-minute walkthrough](https://www.loom.com/share/46a9abc660cf4a4da0d36486683657fe) of updates, health checks, alerts and backups.
+
 ## Requirements
 
 This plugin requires Craft CMS 5.0.0 or later, and PHP 8.2 or later.
