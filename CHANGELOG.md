@@ -1,5 +1,9 @@
 # Release Notes for Ledge
 
+## 5.18.1 - 2026-12-10
+- LICENSE.md now carries the Craft License text word for word, as the Plugin Store requires
+- The documentation URL (`support.docs` and `extra.documentationUrl` in composer.json) is now https://ledgehq.app/docs
+
 ## 5.18.0 - 2026-12-01
 - The `craftVersion` and `plugins` checks now report `updatesKnown`: `false` when Craft could not say what is pending on this poll, `true` otherwise. When Craft's API can't be reached, its update lookup returns an empty answer (and caches it for five minutes) that reads exactly like "nothing is pending", so every pending and critical update disappeared from the site's report until the API came back. With the flag, Ledge keeps what the last good poll knew. `hasUpdate`, `latestVersion`, `isCritical` and `notes` are reported as before
 - `updatesKnown` is decided from the same data the checks report, once per request: `false` when Craft's cache holds that empty answer, when nothing was cached and Craft's API failed to answer, or when the lookup threw. When nothing is cached the checks now make the API call Craft would have made, so they see first-hand whether it answered, which also holds on a cache that keeps nothing
