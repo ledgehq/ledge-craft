@@ -10,11 +10,20 @@ use ledgehq\craftledge\Ledge;
 use ledgehq\craftledge\services\UpdateInfoService;
 use Throwable;
 use yii\helpers\Json;
+use yii\web\HeaderCollection;
 use yii\web\Response;
 
 class HealthController extends Controller
 {
     use AuthenticatesWithSecretKey;
+
+    /**
+     * Ledge sends this header set to `1` when it wants Craft's update info
+     * refreshed sooner than the hourly refresh would, as when another of its
+     * sites just reported a critical release. It is read only on requests
+     * that passed the secret key check.
+     */
+    public const REFRESH_HEADER = 'X-Ledge-Refresh-Updates';
 
     protected array|bool|int $allowAnonymous = ['index'];
 
@@ -46,7 +55,16 @@ class HealthController extends Controller
             $healthData['status'] === 'unhealthy' ? 503 : 200
         );
 
-        if (!$this->shouldRefreshAfterResponse($updateInfo)) {
+        $requested = self::refreshRequested($this->request->getHeaders());
+        $refreshing = $this->shouldRefreshAfterResponse($updateInfo, $requested);
+
+        // Tell Ledge whether the refresh it asked for will run, so it polls
+        // again to read the result only when there will be one.
+        if ($requested) {
+            $healthData['updateRefreshScheduled'] = $refreshing;
+        }
+
+        if (!$refreshing) {
             return $this->asJson($healthData);
         }
 
@@ -54,7 +72,7 @@ class HealthController extends Controller
         // slow API call never delays it. The next poll reports the result.
         self::encodeForClose($this->response, $healthData);
         $this->response->sendAndClose();
-        $updateInfo->refresh();
+        $updateInfo->refresh($requested);
 
         return $this->response;
     }
@@ -65,7 +83,7 @@ class HealthController extends Controller
      * would wait on Craft's API, so Craft's own daily refresh stands. A
      * failing cache never costs the poll its answer.
      */
-    private function shouldRefreshAfterResponse(UpdateInfoService $updateInfo): bool
+    private function shouldRefreshAfterResponse(UpdateInfoService $updateInfo, bool $requested): bool
     {
         try {
             // When the version checks found nothing cached they asked
@@ -80,12 +98,21 @@ class HealthController extends Controller
                 $updateInfo->markFailed();
             }
 
-            return function_exists('fastcgi_finish_request') && $updateInfo->isStale();
+            return UpdateInfoService::canRefreshAfterResponse() && $updateInfo->isStale($requested);
         } catch (Throwable $e) {
             Craft::warning('Ledge skipped the update info refresh: ' . $e->getMessage(), __METHOD__);
 
             return false;
         }
+    }
+
+    /**
+     * Whether this poll asks for Craft's update info to be refreshed sooner
+     * than the hourly refresh would.
+     */
+    public static function refreshRequested(HeaderCollection $headers): bool
+    {
+        return trim((string) $headers->get(self::REFRESH_HEADER)) === '1';
     }
 
     /**

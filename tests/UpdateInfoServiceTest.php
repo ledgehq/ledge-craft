@@ -48,6 +48,39 @@ final class UpdateInfoServiceTest extends TestCase
         $this->assertTrue($service->isStale());
     }
 
+    public function testARequestedRefreshIsDueAfterFiveMinutes(): void
+    {
+        $service = new UpdateInfoService();
+
+        $this->cache->set(UpdateInfoService::REFRESHED_AT_KEY, time() - 60);
+        $this->assertFalse($service->isStale(true));
+
+        $this->cache->set(UpdateInfoService::REFRESHED_AT_KEY, time() - UpdateInfoService::REQUESTED_MAX_AGE_SECONDS);
+        $this->assertTrue($service->isStale(true));
+        $this->assertFalse($service->isStale());
+    }
+
+    public function testARequestedRefreshStillWaitsOutAFailure(): void
+    {
+        $this->cache->set(UpdateInfoService::REFRESHED_AT_KEY, time() - 3000);
+        $this->cache->set(UpdateInfoService::FAILED_AT_KEY, time() - 60);
+
+        $this->assertFalse((new UpdateInfoService())->isStale(true));
+        $this->assertFalse((new UpdateInfoService())->refresh(true));
+        $this->assertSame([], $this->state['cached']);
+    }
+
+    public function testARequestedRefreshFetchesInfoUnderAnHourOld(): void
+    {
+        $this->cache->set(UpdateInfoService::REFRESHED_AT_KEY, time() - 600);
+
+        $this->assertFalse((new UpdateInfoService())->refresh());
+        $this->assertTrue((new UpdateInfoService())->refresh(true));
+
+        $this->assertSame([['cms' => ['releases' => []]]], $this->state['cached']);
+        $this->assertSame(1, $this->state['apiCalls']);
+    }
+
     public function testRecentFailureBacksOff(): void
     {
         $this->cache->set(UpdateInfoService::FAILED_AT_KEY, time() - 60);

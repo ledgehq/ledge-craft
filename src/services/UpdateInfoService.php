@@ -16,7 +16,10 @@ use yii\base\Component;
  * only re-asks when someone opens the control panel, so a site nobody logs
  * into can report a release as ordinary long after its developer flagged
  * it critical. Health polls refresh it hourly instead, after the response
- * has gone out, so a slow or unreachable API never delays a poll.
+ * has gone out, so a slow or unreachable API never delays a poll. Ledge
+ * can ask for a sooner refresh (see HealthController::REFRESH_HEADER), as
+ * when another of its sites just reported a critical release; those come
+ * at most every five minutes.
  */
 class UpdateInfoService extends Component
 {
@@ -28,6 +31,9 @@ class UpdateInfoService extends Component
 
     /** How old the update info may get before a poll refreshes it. */
     public const MAX_AGE_SECONDS = 3600;
+
+    /** How old the update info may get before a refresh Ledge asked for runs. */
+    public const REQUESTED_MAX_AGE_SECONDS = 300;
 
     /** How long to wait after a failed refresh before trying again. */
     public const FAILURE_BACKOFF_SECONDS = 900;
@@ -42,10 +48,11 @@ class UpdateInfoService extends Component
     private static ?WeakMap $lookups = null;
 
     /**
-     * Whether a refresh is due: the info is older than an hour (or was never
-     * refreshed by Ledge) and no attempt failed in the last 15 minutes.
+     * Whether a refresh is due: the info is older than an hour (five minutes
+     * when Ledge asked for a refresh), or was never refreshed by Ledge, and
+     * no attempt failed in the last 15 minutes.
      */
-    public function isStale(): bool
+    public function isStale(bool $requested = false): bool
     {
         $cache = Craft::$app->getCache();
         $now = time();
@@ -57,7 +64,9 @@ class UpdateInfoService extends Component
 
         $refreshedAt = $cache->get(self::REFRESHED_AT_KEY);
 
-        return !is_int($refreshedAt) || $now - $refreshedAt >= self::MAX_AGE_SECONDS;
+        $maxAge = $requested ? self::REQUESTED_MAX_AGE_SECONDS : self::MAX_AGE_SECONDS;
+
+        return !is_int($refreshedAt) || $now - $refreshedAt >= $maxAge;
     }
 
     /**
@@ -128,6 +137,16 @@ class UpdateInfoService extends Component
     }
 
     /**
+     * Whether a refresh can run after the response has gone out: only where
+     * PHP hands the response over first (php-fpm, FrankenPHP). Elsewhere a
+     * refresh would make the poll wait on Craft's API, so none runs.
+     */
+    public static function canRefreshAfterResponse(): bool
+    {
+        return function_exists('fastcgi_finish_request');
+    }
+
+    /**
      * Record that the update info was just fetched, as when the version
      * checks found Craft's cache empty and fetched it themselves.
      */
@@ -155,7 +174,7 @@ class UpdateInfoService extends Component
      * every pending update vanish from the site's report until it expires.
      * Concurrent polls don't stack up, as only one refresh runs at a time.
      */
-    public function refresh(): bool
+    public function refresh(bool $requested = false): bool
     {
         $mutex = Craft::$app->getMutex();
 
@@ -166,7 +185,7 @@ class UpdateInfoService extends Component
         try {
             // Another poll may have refreshed (or failed) while this one
             // waited its turn.
-            if (!$this->isStale()) {
+            if (!$this->isStale($requested)) {
                 return false;
             }
 
