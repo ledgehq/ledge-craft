@@ -307,8 +307,8 @@ final class CaptureRecordTest extends TestCase
         $other = (new Email())->from('site@example.test')->to('a@example.test')->subject('Another')->text('OTHER-BODY');
 
         $transport = new SandboxCaptureTransport(new MailSpool($this->dir));
-        $transport->expect($email);
-        $transport->expect($other);
+        $transport->expect($email, true);
+        $transport->expect($other, true);
         $transport->send($this->dkim()->sign($email));
 
         $record = $this->onlyRecord();
@@ -358,12 +358,45 @@ final class CaptureRecordTest extends TestCase
         $twin = (new Email())->from('site@example.test')->to('a@example.test')->subject('Same')->text('TWIN-BODY');
 
         $transport = new SandboxCaptureTransport(new MailSpool($this->dir));
-        $transport->expect($twin);
-        $transport->expect($email);
+        $transport->expect($twin, true);
+        $transport->expect($email, true);
         self::assertTrue($email->getHeaders()->has('Message-ID'));
         $transport->send($this->dkim()->sign($email));
 
         self::assertSame('REAL-BODY', $this->onlyRecord()['text']);
+    }
+
+    public function testExpectAssignsNoMessageIdUnlessAsked(): void
+    {
+        $email = (new Email())->from('site@example.test')->to('a@example.test')->subject('Plain')->text('x');
+
+        (new SandboxCaptureTransport(new MailSpool($this->dir)))->expect($email);
+
+        self::assertFalse($email->getHeaders()->has('Message-ID'));
+    }
+
+    public function testACopyWithoutAMessageIdIsNeverMatched(): void
+    {
+        if (!function_exists('openssl_pkcs7_encrypt')) {
+            self::markTestSkipped('openssl is not available.');
+        }
+
+        $cancelled = (new Email())->from('site@example.test')->to('a@example.test')->bcc('leaked-bcc@example.test')
+            ->subject('Same')->text('WRONG-CANCELLED-BODY');
+        $real = (new Email())->from('site@example.test')->to('a@example.test')->subject('Same')->text('REAL-OUTER');
+
+        $transport = new SandboxCaptureTransport(new MailSpool($this->dir));
+        $transport->expect($cancelled);
+        $encrypted = (new SMimeEncrypter($this->certificate()))->encrypt($real);
+        self::assertFalse($encrypted->getHeaders()->has('Message-ID'));
+        $transport->send($encrypted);
+
+        $record = $this->onlyRecord();
+        $json = (string)json_encode($record);
+        self::assertSame(CaptureRecord::BODY_UNAVAILABLE_SIGNED_OR_ENCRYPTED, $record['body_unavailable']);
+        self::assertSame([], $record['bcc']);
+        self::assertStringNotContainsString('WRONG-CANCELLED-BODY', $json);
+        self::assertStringNotContainsString('leaked-bcc', $json);
     }
 
     public function testTheTransportNeverThrows(): void

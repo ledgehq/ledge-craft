@@ -25,8 +25,9 @@ use WeakReference;
  *
  * Mailers sign and encrypt before calling the transport, which then gets a
  * new message without the Bcc header or a readable body. The mailer event
- * handlers hand over each `Email` before that happens (expect()), giving it
- * a Message-ID if it has none, which the signed or encrypted copy keeps.
+ * handlers hand over each `Email` before that happens (expect()); the final
+ * check gives it a Message-ID if it has none, which the signed or encrypted
+ * copy keeps.
  * The transport captures the copy from its `Email` only when exactly one
  * handed-over `Email` matches it; otherwise it keeps the copy's headers and
  * envelope only, so a body or Bcc is never taken from another message.
@@ -57,18 +58,22 @@ class SandboxCaptureTransport implements TransportInterface
     /**
      * Notes an `Email` that is about to be sent, so it can be captured as
      * it is now even if a signer or encrypter replaces it before it gets
-     * here. Held weakly: a send that never arrives costs nothing. An
-     * `Email` without a Message-ID gets one (once it has a sender), so its
-     * signed or encrypted copy can be told apart from other mail.
+     * here. Held weakly: a send that never arrives costs nothing. With
+     * `$assignMessageId` (only from the final `beforeSend` check, after the
+     * site's own handlers had their chance to set one), an `Email` without a
+     * Message-ID gets one, so its signed or encrypted copy can be told apart
+     * from other mail.
      */
-    public function expect(Email $email): void
+    public function expect(Email $email, bool $assignMessageId = false): void
     {
-        try {
-            $headers = $email->getHeaders();
-            if (!$headers->has('Message-ID') && ($headers->has('From') || $headers->has('Sender'))) {
-                $headers->addIdHeader('Message-ID', $email->generateMessageId());
+        if ($assignMessageId) {
+            try {
+                $headers = $email->getHeaders();
+                if (!$headers->has('Message-ID') && ($headers->has('From') || $headers->has('Sender'))) {
+                    $headers->addIdHeader('Message-ID', $email->generateMessageId());
+                }
+            } catch (Throwable) {
             }
-        } catch (Throwable) {
         }
 
         try {
@@ -140,9 +145,10 @@ class SandboxCaptureTransport implements TransportInterface
 
     /**
      * The expected `Email` this message was made from: the same object when
-     * nothing replaced it; for a signed or encrypted copy, the one expected
-     * `Email` with the same Message-ID, addresses and subject. Null when
-     * none or more than one match.
+     * nothing replaced it; for a signed or encrypted copy that has a
+     * Message-ID, the one expected `Email` with the same Message-ID,
+     * addresses and subject. Null when the copy has no Message-ID, or none
+     * or more than one match.
      */
     private function claim(RawMessage $message): ?Email
     {
@@ -165,6 +171,12 @@ class SandboxCaptureTransport implements TransportInterface
             }
 
             $headers = $message->getHeaders();
+            $messageId = $headers->get('Message-ID');
+
+            if ($messageId === null || trim($messageId->getBodyAsString()) === '') {
+                return null;
+            }
+
             $withBcc = $headers->has('Bcc');
             $fingerprint = self::fingerprint($headers, $withBcc);
             $matches = [];

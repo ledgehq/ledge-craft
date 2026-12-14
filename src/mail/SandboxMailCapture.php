@@ -134,7 +134,9 @@ final class SandboxMailCapture
 
     /**
      * Runs after the `beforeSend` handlers registered before Ledge, undoing
-     * any transport change they made.
+     * any transport change they made. Only here, once those handlers have
+     * run, is a missing Message-ID assigned, so a site handler that sets its
+     * own (Symfony allows one) still can.
      */
     public static function reassertBeforeSend(MailEvent $event): void
     {
@@ -142,7 +144,7 @@ final class SandboxMailCapture
             return;
         }
 
-        self::expect($event->message);
+        self::expect($event->message, true);
         self::swapTransport($event->sender);
     }
 
@@ -192,7 +194,7 @@ final class SandboxMailCapture
      * encrypter can replace it. Best effort: without it, signed and
      * encrypted mail is captured as headers and recipients only.
      */
-    private static function expect(mixed $message): void
+    private static function expect(mixed $message, bool $assignMessageId = false): void
     {
         if (self::$transport === null || !is_object($message) || !method_exists($message, 'getSymfonyEmail')) {
             return;
@@ -201,7 +203,7 @@ final class SandboxMailCapture
         try {
             $email = $message->getSymfonyEmail();
             if ($email instanceof Email) {
-                self::$transport->expect($email);
+                self::$transport->expect($email, $assignMessageId);
             }
         } catch (Throwable) {
         }
