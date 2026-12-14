@@ -315,6 +315,53 @@ final class SandboxMailCaptureTest extends TestCase
         self::assertSame(['qa@example.test'], $record['envelope']['recipients']);
     }
 
+    /**
+     * @return array<string, array{bool}>
+     */
+    public static function captureOnAndOff(): array
+    {
+        return [
+            'capture on' => [true],
+            'capture off' => [false],
+        ];
+    }
+
+    /**
+     * @dataProvider captureOnAndOff
+     */
+    public function testSiteHandlersCanStillSetTheirOwnMessageId(bool $capture): void
+    {
+        putenv('LEDGE_SANDBOX=true');
+        self::assertSame($capture, SandboxMailCapture::register($this->settings(['sandboxEmailCapture' => $capture]), new MailSpool($this->spoolDir)));
+
+        $setId = static function(MailEvent $event): void {
+            $subject = $event->message->getSubject();
+            if (($subject === 'Prep' && $event->name === CraftMailer::EVENT_BEFORE_PREP) || ($subject === 'Send' && $event->name === BaseMailer::EVENT_BEFORE_SEND)) {
+                $event->message->getSymfonyEmail()->getHeaders()->addIdHeader('Message-ID', strtolower($subject) . '-handler@example.test');
+            }
+        };
+        $this->listen(CraftMailer::class, CraftMailer::EVENT_BEFORE_PREP, $setId);
+        $this->listen(BaseMailer::class, BaseMailer::EVENT_BEFORE_SEND, $setId);
+        SandboxMailCapture::reassertLast();
+
+        $site = new RecordingTransport();
+        $mailer = new CraftMailer(['transport' => $site]);
+
+        foreach (['Prep', 'Send'] as $subject) {
+            self::assertTrue($mailer->compose()->setFrom('site@example.test')->setTo('a@example.test')->setSubject($subject)->setTextBody('a')->send());
+        }
+
+        if ($capture) {
+            $ids = array_column($this->capturedRecords(), 'message_id', 'subject');
+            ksort($ids);
+            self::assertSame(['Prep' => 'prep-handler@example.test', 'Send' => 'send-handler@example.test'], $ids);
+            self::assertSame([], $site->sent);
+        } else {
+            self::assertCount(2, $site->sent);
+            self::assertSame([], $this->capturedFiles());
+        }
+    }
+
     public function testACraftMailerIsCapturedEvenWhenAnInstanceHandlerStopsBeforeSend(): void
     {
         $this->registerCapture();
