@@ -15,7 +15,7 @@ final class Ulid
 
     public static function generate(?float $time = null): string
     {
-        $milliseconds = (int)floor(($time ?? microtime(true)) * 1000);
+        $milliseconds = max(0, (int)floor(($time ?? microtime(true)) * 1000));
         $timePart = '';
 
         for ($i = 0; $i < 10; $i++) {
@@ -44,6 +44,6 @@ final class Ulid
 
     public static function isValid(string $value): bool
     {
-        return preg_match('/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/', $value) === 1;
+        return preg_match('/^[0-7][0-9A-HJKMNP-TV-Z]{25}\z/', $value) === 1;
     }
 }

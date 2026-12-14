@@ -9,9 +9,11 @@ use RuntimeException;
 use Symfony\Component\Mailer\Envelope;
 use Symfony\Component\Mime\Address;
 use Symfony\Component\Mime\Email;
+use Symfony\Component\Mime\Header\HeaderInterface;
 use Symfony\Component\Mime\Header\Headers;
 use Symfony\Component\Mime\Header\MailboxHeader;
 use Symfony\Component\Mime\Header\MailboxListHeader;
+use Symfony\Component\Mime\Header\UnstructuredHeader;
 use Symfony\Component\Mime\Message;
 use Symfony\Component\Mime\Part\DataPart;
 use Symfony\Component\Mime\Part\TextPart;
@@ -22,7 +24,8 @@ use Throwable;
  * Turns a message handed to the capture transport into the bounded JSON
  * record the Ledge runner uploads. Addresses, including Bcc and the envelope
  * recipients, come from the message object and its envelope, never from the
- * serialized message. Attachment bytes are never read: an attachment is
+ * serialized message. Header text is stored as UTF-8, with any RFC 2047
+ * encoded-words decoded. Attachment bytes are never read: an attachment is
  * listed by name, type and, when known without reading it, size.
  */
 final class CaptureRecord
@@ -131,9 +134,9 @@ final class CaptureRecord
             $excess = strlen($json) - $maxBytes;
 
             if (is_string($record['html'] ?? null) && $record['html'] !== '') {
-                $record['html'] = self::cut($record['html'], max(0, strlen($record['html']) - $excess - 64));
+                $record['html'] = self::shrink($record['html'], $excess);
             } elseif (is_string($record['text'] ?? null) && $record['text'] !== '') {
-                $record['text'] = self::cut($record['text'], max(0, strlen($record['text']) - $excess - 64));
+                $record['text'] = self::shrink($record['text'], $excess);
             } elseif (!$reduced) {
                 $record = self::reduce($record);
                 $reduced = true;
@@ -146,6 +149,25 @@ final class CaptureRecord
         }
 
         return $json;
+    }
+
+    /**
+     * Cuts a body so its encoded form loses at least `$excess` bytes, in
+     * proportion to how much escaping grew it, so a body of escape-heavy
+     * characters keeps the prefix that fits instead of being emptied.
+     */
+    private static function shrink(string $body, int $excess): string
+    {
+        $encoded = strlen((string)json_encode($body, self::JSON_FLAGS & ~JSON_THROW_ON_ERROR));
+        $target = $encoded - $excess - 64;
+
+        if ($target <= 2 || $encoded <= 0) {
+            return '';
+        }
+
+        $keep = (int)floor(strlen($body) * ($target / $encoded));
+
+        return (string)self::cut($body, max(0, min($keep, strlen($body) - 1)));
     }
 
     /**
@@ -201,10 +223,49 @@ final class CaptureRecord
         try {
             $header = $headers->get($name);
 
-            return $header === null ? null : $header->getBodyAsString();
+            return $header === null ? null : self::headerValue($header);
         } catch (Throwable) {
             return null;
         }
+    }
+
+    /**
+     * A header's value as readable UTF-8: an unstructured header (Subject,
+     * any `X-*`) gives its raw value, and encoded-words in any other header's
+     * text are decoded.
+     */
+    private static function headerValue(HeaderInterface $header): string
+    {
+        if ($header instanceof UnstructuredHeader) {
+            return $header->getValue();
+        }
+
+        return self::decodeWords($header->getBodyAsString());
+    }
+
+    private static function decodeWords(string $value): string
+    {
+        $value = (string)preg_replace('/\r\n(?=[ \t])/', '', $value);
+
+        if (!str_contains($value, '=?')) {
+            return $value;
+        }
+
+        try {
+            if (function_exists('iconv_mime_decode')) {
+                $decoded = @iconv_mime_decode($value, ICONV_MIME_DECODE_CONTINUE_ON_ERROR, 'UTF-8');
+                if (is_string($decoded)) {
+                    return $decoded;
+                }
+            }
+
+            if (function_exists('mb_decode_mimeheader')) {
+                return mb_decode_mimeheader($value);
+            }
+        } catch (Throwable) {
+        }
+
+        return $value;
     }
 
     /**
@@ -316,7 +377,7 @@ final class CaptureRecord
             }
 
             try {
-                $value = $header->getBodyAsString();
+                $value = self::headerValue($header);
             } catch (Throwable) {
                 continue;
             }
@@ -335,6 +396,9 @@ final class CaptureRecord
     }
 
     /**
+     * A stream that can't be rewound isn't read (that would consume it) and
+     * counts as cut.
+     *
      * @param mixed $body string, stream resource or null
      * @return array{0: string|null, 1: bool} the body and whether it was cut
      */
@@ -343,7 +407,7 @@ final class CaptureRecord
         if (is_resource($body)) {
             $meta = stream_get_meta_data($body);
             if (!$meta['seekable']) {
-                return [null, false];
+                return [null, true];
             }
             $body = stream_get_contents($body, $maxBytes + 1, 0);
         }
@@ -389,10 +453,6 @@ final class CaptureRecord
         $list = [];
 
         foreach ($parts as $part) {
-            if (!$part instanceof DataPart) {
-                continue;
-            }
-
             try {
                 $headers = $part->getPreparedHeaders();
                 $filename = $headers->getHeaderParameter('Content-Disposition', 'filename')
@@ -416,7 +476,8 @@ final class CaptureRecord
 
     /**
      * The size without reading the attachment: a file part's size on disk,
-     * an in-memory string's length, a file stream's size from `fstat()`.
+     * an in-memory string's length, a regular file stream's size from
+     * `fstat()`.
      * Null for anything else (another kind of stream), since `getBody()`
      * would load the whole file or stream.
      */
@@ -446,7 +507,7 @@ final class CaptureRecord
             if ($meta['stream_type'] === 'STDIO') {
                 $stat = @fstat($body);
 
-                return is_array($stat) ? (int)$stat['size'] : null;
+                return is_array($stat) && ($stat['mode'] & 0170000) === 0100000 ? (int)$stat['size'] : null;
             }
         }
 

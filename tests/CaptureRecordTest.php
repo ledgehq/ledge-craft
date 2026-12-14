@@ -11,6 +11,7 @@ use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Symfony\Component\Mailer\Envelope;
 use Symfony\Component\Mime\Address;
+use Symfony\Component\Mime\Crypto\DkimSigner;
 use Symfony\Component\Mime\Crypto\SMimeEncrypter;
 use Symfony\Component\Mime\Email;
 use Symfony\Component\Mime\Header\Headers;
@@ -210,6 +211,139 @@ final class CaptureRecordTest extends TestCase
         self::assertSame('a@example.test', $record['to'][0]['address']);
     }
 
+    public function testAnEscapeHeavyBodyKeepsThePrefixThatFits(): void
+    {
+        $email = (new Email())->from('site@example.test')->to('a@example.test')->subject('Escapes')
+            ->html(str_repeat("\x01", CaptureRecord::MAX_HTML_BYTES));
+
+        $json = $this->captureJson($email);
+        $record = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+
+        self::assertLessThanOrEqual(CaptureRecord::MAX_ENCODED_BYTES, strlen($json));
+        self::assertTrue($record['truncated']);
+        self::assertGreaterThan(CaptureRecord::MAX_HTML_BYTES / 6, strlen($record['html']), 'cut in proportion, not emptied');
+    }
+
+    public function testNonAsciiSubjectsAndHeadersAreStoredAsUtf8(): void
+    {
+        $subject = 'Café — Résumé 🎉 ' . str_repeat('ünïcödé ', 20);
+        $email = (new Email())
+            ->from(new Address('site@example.test', 'Café Owner'))
+            ->sender(new Address('sender@example.test', 'Señor Sender'))
+            ->to('a@example.test')
+            ->subject($subject)
+            ->text('x');
+        $email->getHeaders()->addTextHeader('X-Campaign', 'Été — été');
+
+        $record = $this->capture($email);
+        $headers = array_column($record['headers'], 'value', 'name');
+
+        self::assertSame($subject, $record['subject']);
+        self::assertSame('Été — été', $headers['X-Campaign']);
+        self::assertSame('Señor Sender <sender@example.test>', $headers['Sender']);
+        self::assertSame('Café Owner', $record['from'][0]['name']);
+        self::assertStringNotContainsString('=?', json_encode($record, JSON_UNESCAPED_UNICODE));
+    }
+
+    public function testASubjectCutStaysReadable(): void
+    {
+        $email = (new Email())->from('site@example.test')->to('a@example.test')->subject(str_repeat('é', 1000))->text('x');
+
+        $record = $this->capture($email);
+
+        self::assertStringStartsWith('éé', $record['subject']);
+        self::assertSame(CaptureRecord::MAX_SUBJECT_BYTES, strlen($record['subject']));
+    }
+
+    public function testABodyStreamThatCannotBeRewoundIsNotReadAndCountsAsCut(): void
+    {
+        $pipe = popen('exit 0', 'r');
+        self::assertIsResource($pipe);
+
+        try {
+            $email = (new Email())->from('site@example.test')->to('a@example.test')->subject('Piped')->text($pipe);
+            $record = $this->capture($email);
+        } finally {
+            pclose($pipe);
+        }
+
+        self::assertNull($record['text']);
+        self::assertTrue($record['truncated']);
+    }
+
+    public function testAnAttachmentStreamThatIsNotARegularFileHasNoSize(): void
+    {
+        $pipe = popen('exit 0', 'r');
+        self::assertIsResource($pipe);
+
+        try {
+            $email = (new Email())->from('site@example.test')->to('a@example.test')->subject('Piped')->text('x')
+                ->attach($pipe, 'piped.txt', 'text/plain');
+            $record = $this->capture($email);
+        } finally {
+            pclose($pipe);
+        }
+
+        self::assertNull($record['attachments'][0]['size_bytes']);
+    }
+
+    public function testASignedBccOnlyMessageWithNothingExpectedIsCapturedNotThrown(): void
+    {
+        $email = (new Email())->from('site@example.test')->bcc('hidden@example.test')->subject('Signed')->text('SIGNED-BODY');
+        $signed = $this->dkim()->sign($email);
+
+        $json = $this->captureJson($signed);
+        $record = json_decode($json, true);
+
+        self::assertSame(CaptureRecord::BODY_UNAVAILABLE_SIGNED_OR_ENCRYPTED, $record['body_unavailable']);
+        self::assertSame('Signed', $record['subject']);
+        self::assertSame([], $record['bcc'], 'signing removed the Bcc header');
+        self::assertStringNotContainsString('SIGNED-BODY', $json);
+    }
+
+    public function testAnExpectedEmailIsCapturedInsteadOfItsSignedCopy(): void
+    {
+        $email = (new Email())->from('site@example.test')->to('a@example.test')->bcc('hidden@example.test')->subject('Signed')->text('SIGNED-BODY');
+        $other = (new Email())->from('site@example.test')->to('a@example.test')->subject('Another')->text('OTHER-BODY');
+        $signed = $this->dkim()->sign($email);
+
+        $transport = new SandboxCaptureTransport(new MailSpool($this->dir));
+        $transport->expect($email);
+        $transport->expect($other);
+        $transport->send($signed);
+
+        $record = $this->onlyRecord();
+        self::assertNull($record['body_unavailable']);
+        self::assertSame('SIGNED-BODY', $record['text']);
+        self::assertSame([['address' => 'hidden@example.test', 'name' => '']], $record['bcc']);
+        self::assertSame(['a@example.test', 'hidden@example.test'], $record['envelope']['recipients']);
+    }
+
+    public function testAnUnmatchedSignedMessageFallsBackToMetadata(): void
+    {
+        $expected = (new Email())->from('site@example.test')->to('a@example.test')->subject('Expected')->text('EXPECTED-BODY');
+        $sent = (new Email())->from('site@example.test')->to('a@example.test')->subject('Different')->text('SENT-BODY');
+
+        $transport = new SandboxCaptureTransport(new MailSpool($this->dir));
+        $transport->expect($expected);
+        $transport->send($this->dkim()->sign($sent));
+
+        $record = $this->onlyRecord();
+        self::assertSame('Different', $record['subject']);
+        self::assertSame(CaptureRecord::BODY_UNAVAILABLE_SIGNED_OR_ENCRYPTED, $record['body_unavailable']);
+        self::assertNull($record['text']);
+    }
+
+    public function testTheTransportNeverThrows(): void
+    {
+        $spool = new MailSpool($this->dir);
+        $transport = new SandboxCaptureTransport($spool);
+
+        self::assertNull($transport->send(new ThrowingEmail()));
+        self::assertSame([MailSpool::EVENT_WRITE_FAILED => 1], $spool->getCounts());
+        self::assertSame([], glob($this->dir . '/*.json'));
+    }
+
     public function testEncodeShedsHeadersAndLongListsWhenTheBodiesAreNotEnough(): void
     {
         $email = (new Email())->from('site@example.test')->subject('Crowded')->text('x');
@@ -292,6 +426,27 @@ final class CaptureRecordTest extends TestCase
         return json_decode($this->captureJson($message, $envelope), true, 512, JSON_THROW_ON_ERROR);
     }
 
+    /**
+     * @return array<string, mixed>
+     */
+    private function onlyRecord(): array
+    {
+        $files = glob($this->dir . '/*.json') ?: [];
+        self::assertCount(1, $files);
+
+        return json_decode((string)file_get_contents($files[0]), true, 512, JSON_THROW_ON_ERROR);
+    }
+
+    private function dkim(): DkimSigner
+    {
+        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        if ($key === false || !openssl_pkey_export($key, $pem)) {
+            self::markTestSkipped('openssl could not create a key.');
+        }
+
+        return new DkimSigner($pem, 'example.test', 'ledge');
+    }
+
     private function captureJson(RawMessage $message, ?Envelope $envelope = null): string
     {
         $spool = new MailSpool($this->dir);
@@ -320,6 +475,14 @@ final class CaptureRecordTest extends TestCase
         file_put_contents($path, $pem);
 
         return $path;
+    }
+}
+
+final class ThrowingEmail extends Email
+{
+    public function getHeaders(): Headers
+    {
+        throw new \LogicException('Broken headers.');
     }
 }
 

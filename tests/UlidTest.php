@@ -53,6 +53,7 @@ final class UlidTest extends TestCase
             'excluded letter' => ['01I00000000000000000000000'],
             'past the 48-bit time' => ['81J00000000000000000000000'],
             'path traversal' => ['../../../../etc/passwd00000'],
+            'trailing newline' => ["01J00000000000000000000000\n"],
         ];
     }
 

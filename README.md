@@ -142,7 +142,7 @@ Each image is counted once, in the primary site, however many sites you have. Sa
 
 ## Detecting a Ledge sandbox
 
-When Ledge tests an update, it runs a copy of your site in a sandbox. The sandbox keeps `CRAFT_ENVIRONMENT` set to `production`, so your config behaves exactly as it does on the live site. To hold back side effects there (outgoing email, payments, CRM or ERP syncs, outgoing webhooks, scheduled imports, search indexing), check for the sandbox:
+When Ledge tests an update, it runs a copy of your site in a sandbox. The sandbox keeps `CRAFT_ENVIRONMENT` set to `production`, so your config behaves exactly as it does on the live site. To hold back side effects there (email sent outside Craft's mailer, payments, CRM or ERP syncs, outgoing webhooks, scheduled imports, search indexing), check for the sandbox:
 
 ```php
 use ledgehq\craftledge\Ledge;
@@ -164,7 +164,7 @@ Both read the `LEDGE_SANDBOX` env var, which the Ledge runner sets to `true` for
 
 ### Sandbox email
 
-Ledge catches the email your site sends in the sandbox and shows it on the update run, so you can submit a form or place a test order in the preview and read the notification before you approve the pull request. Nothing is delivered: every mailer built on Craft's mailer (the app mailer, and a fresh one such as the one "Test email settings" builds) sends through a capture transport that writes each message to a file Ledge collects, and `send()` still returns `true`, so the site carries on as if it had sent. Attachments are listed by name, type and size; their contents are never read or kept. Signed or encrypted mail is kept as headers and recipients only. When Craft's `testToEmailAddress` is set, the capture shows the rewritten recipients. A message that can't be captured is discarded, never sent.
+Ledge catches the email your site sends in the sandbox and shows it on the update run, so you can submit a form or place a test order in the preview and read the notification before you approve the pull request. Nothing is delivered: every mailer built on Craft's mailer (the app mailer, and a fresh one such as the one "Test email settings" builds) sends through a capture transport that writes each message to a file Ledge collects, and `send()` still returns `true`, so the site carries on as if it had sent. Attachments are listed by name, type and size; their contents are never read or kept. DKIM-signed and S/MIME signed or encrypted mail is captured as it was before signing, with its body and Bcc. When Craft's `testToEmailAddress` is set, the capture shows the rewritten recipients. A message that can't be captured is discarded and counted, never sent; if Ledge can't swap a mailer's transport at all, the send is cancelled and `send()` returns `false`.
 
 Capture is on by default. To let sandbox mail go through your own mail settings instead (your own test inbox, through an environment override of your mail settings; without one it sends for real), turn it off:
 
@@ -181,7 +181,7 @@ Mail is caught when it goes through a Yii or Craft mailer on the Symfony mailer 
 
 - the mail is sent before Ledge loads: from a module bootstrapped in `config/app.php`, or from the `init()` of a plugin whose handle sorts before `ledge`;
 - code calls the Symfony mailer directly (`getSymfonyMailer()->send()` on Craft 4), or a mailer class overrides `send()`, `sendMessage()` or `beforeSend()` to deliver the mail itself;
-- another `beforeSend` handler swaps the transport back after Ledge's, or one on a mailer that isn't Craft's stops the event before Ledge's handler runs;
+- a `beforeSend` handler attached after Craft has finished loading plugins swaps the transport back (handlers attached while plugins load run before Ledge's final check), or, on a mailer that isn't Craft's, an instance-level `beforeSend` handler or a class-level one on a mailer subclass stops the event before Ledge's handlers run (Craft's mailer swaps earlier, in `beforePrep`, so this doesn't apply to it);
 - the mailer isn't on the Symfony bridge (Ledge counts these sends and leaves them alone), or the mail is sent without Craft's mailer at all, through a provider's API SDK, PHPMailer or PHP's `mail()`. Guard those with `Ledge::isSandbox()`.
 
 ## Acquire (automated update testing & backups)
