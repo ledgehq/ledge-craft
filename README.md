@@ -140,6 +140,28 @@ The health payload includes the same `hash` as `dependenciesHash`, so the servic
 
 Each image is counted once, in the primary site, however many sites you have. Samples are the newest affected images, up to `contentSampleLimit` (default 25) per list; `url` is `null` for volumes without public URLs. The report is cached for `contentCacheTtl` seconds (default 3600), so `generatedAt` is when it was computed. Limit the check to some volumes with `contentVolumes` (or `LEDGE_CONTENT_VOLUMES=images,photos`), change the path with `contentPath`, or turn it off with `contentEnabled` / `LEDGE_CONTENT_ENABLED=false`, which makes the route a 404.
 
+## Detecting a Ledge sandbox
+
+When Ledge tests an update, it runs a copy of your site in a sandbox. The sandbox keeps `CRAFT_ENVIRONMENT` set to `production`, so your config behaves exactly as it does on the live site. To hold back side effects there (outgoing email, payments, CRM or ERP syncs, outgoing webhooks, scheduled imports, search indexing), check for the sandbox:
+
+```php
+use ledgehq\craftledge\Ledge;
+
+if (Ledge::isSandbox()) {
+    return; // don't push this order to the ERP from a rehearsal
+}
+```
+
+In Twig, `craft.ledge.isSandbox` keeps analytics, chat widgets and tracking pixels off preview pages:
+
+```twig
+{% if not craft.ledge.isSandbox %}
+    {# analytics snippet #}
+{% endif %}
+```
+
+Both read the `LEDGE_SANDBOX` env var, which the Ledge runner sets to `true` for web requests, console commands and queue jobs in the sandbox, so code that can't depend on the plugin can check `getenv('LEDGE_SANDBOX')` directly. Guard side effects rather than whole features: everything you skip in the sandbox is something the update test no longer checks.
+
 ## Acquire (automated update testing & backups)
 
 Beyond `/health`, Ledge can act as an **acquisition agent**: on a signed command from the Ledge service, the plugin produces an encrypted bundle of the site (a database dump — plus an environment + crawlable-URL manifest for update-test runs) and uploads it to object storage. This powers automated "does this update break the site?" testing and scheduled database backups.

@@ -60,11 +60,13 @@ src/
 │   └── UrisController.php         # Public URL map (opt-in)
 ├── models/
 │   └── Settings.php       # Plugin settings (Settings::fromConfig resolves config > env > default)
-└── services/
+├── services/
     ├── AcquireService.php
     ├── ContentService.php      # Content checks report (cached counts + samples)
     ├── DependenciesService.php # Shared package inventory + hash
     └── HealthService.php  # Orchestrates all checks
+└── variables/
+    └── LedgeVariable.php  # craft.ledge in Twig (isSandbox)
 ```
 
 ## Craft CMS 5 Plugin Conventions

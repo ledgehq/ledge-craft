@@ -1,5 +1,8 @@
 # Release Notes for Ledge
 
+## 5.20.0 - 2026-12-14
+- `Ledge::isSandbox()` (and `craft.ledge.isSandbox` in Twig) tells a site it is running in a Ledge sandbox, the copy of the site an update test rehearses on, so it can hold back side effects such as payments, CRM syncs, outgoing webhooks or analytics. It reads the `LEDGE_SANDBOX` env var the Ledge runner sets. `CRAFT_ENVIRONMENT` stays `production` in the sandbox, so config keeps behaving as it does on the live site
+
 ## 5.19.0 - 2026-12-11
 - Ledge can now ask for Craft's update info to be refreshed sooner than the hourly refresh. A health poll that sends `X-Ledge-Refresh-Updates: 1` (after passing the secret key check) refreshes the info once it is five minutes old instead of an hour, still after the response has been sent, still one refresh at a time and still waiting out the 15-minute backoff after a failure. Ledge asks when you press "Check now" and when another of your sites has just reported a critical release, then polls again a minute or two later to read the refreshed info, so a release newly flagged `[CRITICAL]` shows within minutes instead of within the hour
 - A poll that asks for a refresh reports `updateRefreshScheduled`: `true` when the refresh will run once the response has gone out, `false` when it won't (the info is under five minutes old, the backoff is running, the version checks just fetched it themselves, or the server can't send the response first, as without `fastcgi_finish_request()`). Ledge polls again only after a refresh that runs. Other polls don't carry the field

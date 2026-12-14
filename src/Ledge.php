@@ -9,6 +9,8 @@ use craft\base\Model;
 use craft\base\Plugin;
 use craft\console\Application as ConsoleApplication;
 use craft\events\RegisterUrlRulesEvent;
+use craft\helpers\App;
+use craft\web\twig\variables\CraftVariable;
 use craft\web\UrlManager;
 use ledgehq\craftledge\console\controllers\DefaultController;
 use ledgehq\craftledge\models\Settings;
@@ -17,6 +19,7 @@ use ledgehq\craftledge\services\ContentService;
 use ledgehq\craftledge\services\DependenciesService;
 use ledgehq\craftledge\services\HealthService;
 use ledgehq\craftledge\services\UpdateInfoService;
+use ledgehq\craftledge\variables\LedgeVariable;
 use yii\base\Event;
 
 /**
@@ -57,9 +60,28 @@ class Ledge extends Plugin
         return $instance !== null ? $instance->getSettings() : new Settings();
     }
 
+    /**
+     * Whether this request or command runs in a Ledge sandbox (the copy of
+     * the site an update run or dry run rehearses on), from the
+     * `LEDGE_SANDBOX` env var the Ledge runner sets there. `CRAFT_ENVIRONMENT`
+     * stays `production` in the sandbox so the rehearsal behaves like the
+     * live site; use this to hold back side effects such as payments, CRM
+     * syncs and outgoing webhooks rather than to skip code paths.
+     */
+    public static function isSandbox(): bool
+    {
+        return App::parseBooleanEnv(App::env('LEDGE_SANDBOX')) === true;
+    }
+
     public function init(): void
     {
         parent::init();
+
+        Event::on(CraftVariable::class, CraftVariable::EVENT_INIT, function(Event $event) {
+            /** @var CraftVariable $variable */
+            $variable = $event->sender;
+            $variable->set('ledge', LedgeVariable::class);
+        });
 
         Craft::$app->onInit(function() {
             $this->registerRoutes();
