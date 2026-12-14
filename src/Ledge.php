@@ -91,6 +91,7 @@ class Ledge extends Plugin
         }
 
         Craft::$app->onInit(function() {
+            SandboxMailCapture::reassertLast();
             $this->registerRoutes();
             $this->registerConsoleCommands();
         });

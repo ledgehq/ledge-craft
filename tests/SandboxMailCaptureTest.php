@@ -5,52 +5,81 @@ declare(strict_types=1);
 namespace ledgehq\craftledge\tests;
 
 use Craft;
+use craft\helpers\App;
 use craft\mail\Mailer as CraftMailer;
+use craft\mail\transportadapters\Smtp;
+use craft\models\MailSettings;
 use ledgehq\craftledge\mail\MailSpool;
 use ledgehq\craftledge\mail\SandboxCaptureTransport;
 use ledgehq\craftledge\mail\SandboxMailCapture;
 use ledgehq\craftledge\models\Settings;
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
 use RuntimeException;
 use Symfony\Component\Mailer\Envelope;
 use Symfony\Component\Mailer\SentMessage;
 use Symfony\Component\Mailer\Transport\TransportInterface;
+use Symfony\Component\Mime\Crypto\DkimSigner;
+use Symfony\Component\Mime\Crypto\SMimeEncrypter;
+use Symfony\Component\Mime\Email;
 use Symfony\Component\Mime\RawMessage;
 use Yii;
+use yii\base\Event;
 use yii\log\Dispatcher;
 use yii\log\Logger;
 use yii\log\Target;
 use yii\mail\BaseMailer;
 use yii\mail\MailEvent;
+use yii\symfonymailer\DkimMessageSigner;
 use yii\symfonymailer\Mailer as SymfonyBridgeMailer;
+use yii\symfonymailer\SMimeMessageEncrypter;
 
+/**
+ * Runs against whichever Craft the branch installs: Craft 5 (yii2-symfonymailer
+ * 4.x, private getTransport(), signer and encrypter as public properties) on
+ * 5.x, Craft 4 (yii2-symfonymailer 2.x, withSigner()/withEncryptor()) on 4.x.
+ */
 final class SandboxMailCaptureTest extends TestCase
 {
     private mixed $previousApp;
     private string $spoolDir;
     private RecordingLogTarget $logTarget;
 
+    /** @var array<int, array{string, string, callable}> */
+    private array $extraHandlers = [];
+
+    /** @var array<string, string>|string|null */
+    private static array|string|null $testToEmailAddress = null;
+
     protected function setUp(): void
     {
         $this->previousApp = Craft::$app;
         $this->spoolDir = sys_get_temp_dir() . '/ledge-mail-' . bin2hex(random_bytes(6));
         mkdir($this->spoolDir, 0700);
+        self::$testToEmailAddress = null;
 
         $this->logTarget = new RecordingLogTarget();
         Yii::setLogger(new Logger());
         $dispatcher = new Dispatcher(['targets' => ['test' => $this->logTarget]]);
 
         $config = new class() {
-            public function getGeneral(): object
+            private object $general;
+
+            public function __construct()
             {
-                return new class() {
+                $this->general = new class() {
                     public bool $generateTransformsBeforePageLoad = false;
 
-                    public function getTestToEmailAddress(): array
+                    public function getTestToEmailAddress(): array|string|null
                     {
-                        return [];
+                        return SandboxMailCaptureTest::configuredTestToEmailAddress();
                     }
                 };
+            }
+
+            public function getGeneral(): object
+            {
+                return $this->general;
             }
         };
 
@@ -59,14 +88,61 @@ final class SandboxMailCaptureTest extends TestCase
             {
                 return true;
             }
+
+            public function getIsSiteRequest(): bool
+            {
+                return false;
+            }
         };
 
-        Craft::$app = new class($config, $request, $dispatcher) {
+        $sites = new class() {
+            public function getCurrentSite(): object
+            {
+                return new class() {
+                    public int $id = 1;
+                    public string $uid = 'site-uid';
+                    public string $language = 'en-US';
+                };
+            }
+        };
+
+        $view = new class() {
+            private string $templateMode = 'site';
+
+            public function getTemplateMode(): string
+            {
+                return $this->templateMode;
+            }
+
+            public function setTemplateMode(string $templateMode): void
+            {
+                $this->templateMode = $templateMode;
+            }
+        };
+
+        $plugins = new class() {
+            public function getPluginHandleByClass(string $class): ?string
+            {
+                return null;
+            }
+        };
+
+        Craft::$app = new class($config, $request, $dispatcher, $sites, $view, $plugins) {
+            public string $language = 'en-US';
+
             public function __construct(
                 private object $config,
                 private object $request,
                 private Dispatcher $log,
+                private object $sites,
+                private object $view,
+                private object $plugins,
             ) {
+            }
+
+            public function getPlugins(): object
+            {
+                return $this->plugins;
             }
 
             public function getConfig(): object
@@ -83,11 +159,25 @@ final class SandboxMailCaptureTest extends TestCase
             {
                 return $this->log;
             }
+
+            public function getSites(): object
+            {
+                return $this->sites;
+            }
+
+            public function getView(): object
+            {
+                return $this->view;
+            }
         };
     }
 
     protected function tearDown(): void
     {
+        foreach ($this->extraHandlers as [$class, $name, $handler]) {
+            Event::off($class, $name, $handler);
+        }
+
         SandboxMailCapture::reset();
         Craft::$app = $this->previousApp;
         Yii::setLogger(null);
@@ -103,6 +193,14 @@ final class SandboxMailCaptureTest extends TestCase
             }
         }
         @rmdir($this->spoolDir);
+    }
+
+    /**
+     * @return array<string, string>|string|null
+     */
+    public static function configuredTestToEmailAddress(): array|string|null
+    {
+        return self::$testToEmailAddress;
     }
 
     /**
@@ -155,26 +253,65 @@ final class SandboxMailCaptureTest extends TestCase
         }
     }
 
-    public function testTheAppMailerAndAFreshMailerAreBothCaptured(): void
+    public function testTheAppMailerAndAFreshMailerFromAppMailerConfigAreBothCaptured(): void
     {
         $this->registerCapture();
 
         $appTransport = new RecordingTransport();
-        $freshTransport = new RecordingTransport();
         $appMailer = new CraftMailer(['transport' => $appTransport, 'from' => ['site@example.test' => 'Site']]);
-        $freshMailer = new CraftMailer(['transport' => $freshTransport, 'from' => ['site@example.test' => 'Site']]);
+
+        $freshMailer = Craft::createObject(App::mailerConfig(new MailSettings([
+            'fromEmail' => 'site@example.test',
+            'fromName' => 'Site',
+            'transportType' => Smtp::class,
+            'transportSettings' => ['host' => '127.0.0.1', 'port' => '9'],
+        ])));
+        self::assertInstanceOf(CraftMailer::class, $freshMailer);
+        self::assertNotInstanceOf(SandboxCaptureTransport::class, $this->transportOf($freshMailer));
 
         self::assertTrue($appMailer->compose()->setTo('a@example.test')->setSubject('From the app mailer')->setTextBody('a')->send());
         self::assertTrue($freshMailer->compose()->setTo('b@example.test')->setSubject('From a fresh mailer')->setTextBody('b')->send());
 
         self::assertSame([], $appTransport->sent);
-        self::assertSame([], $freshTransport->sent);
-        self::assertInstanceOf(SandboxCaptureTransport::class, $appMailer->getTransport());
-        self::assertInstanceOf(SandboxCaptureTransport::class, $freshMailer->getTransport());
+        self::assertInstanceOf(SandboxCaptureTransport::class, $this->transportOf($appMailer));
+        self::assertInstanceOf(SandboxCaptureTransport::class, $this->transportOf($freshMailer), 'the SMTP transport from the mail settings is never used');
 
         $subjects = array_map(static fn(array $record): string => $record['subject'], $this->capturedRecords());
         sort($subjects);
         self::assertSame(['From a fresh mailer', 'From the app mailer'], $subjects);
+    }
+
+    public function testSendMultipleIsCaptured(): void
+    {
+        $this->registerCapture();
+
+        $site = new RecordingTransport();
+        $mailer = new CraftMailer(['transport' => $site, 'from' => 'site@example.test']);
+
+        $count = $mailer->sendMultiple([
+            $mailer->compose()->setTo('a@example.test')->setSubject('First')->setTextBody('a'),
+            $mailer->compose()->setTo('b@example.test')->setSubject('Second')->setTextBody('b'),
+        ]);
+
+        self::assertSame(2, $count);
+        self::assertSame([], $site->sent);
+        self::assertCount(2, $this->capturedFiles());
+    }
+
+    public function testTestToEmailAddressIsWhatTheCaptureShows(): void
+    {
+        $this->registerCapture();
+        self::$testToEmailAddress = ['qa@example.test' => 'QA'];
+
+        $mailer = new CraftMailer(['transport' => new RecordingTransport(), 'from' => 'site@example.test']);
+        $mailer->compose()->setTo('customer@example.test')->setCc('copy@example.test')->setBcc('hidden@example.test')
+            ->setSubject('Rewritten')->setTextBody('a')->send();
+
+        $record = $this->capturedRecords()[0];
+        self::assertSame([['address' => 'qa@example.test', 'name' => 'QA']], $record['to']);
+        self::assertSame([], $record['cc']);
+        self::assertSame([], $record['bcc']);
+        self::assertSame(['qa@example.test'], $record['envelope']['recipients']);
     }
 
     public function testACraftMailerIsCapturedEvenWhenAnInstanceHandlerStopsBeforeSend(): void
@@ -190,6 +327,174 @@ final class SandboxMailCaptureTest extends TestCase
         self::assertTrue($mailer->compose()->setTo('a@example.test')->setSubject('Stopped')->setTextBody('a')->send());
         self::assertSame([], $site->sent);
         self::assertCount(1, $this->capturedFiles());
+    }
+
+    public function testAFailedSwapAtPrepCancelsTheSendEvenWhenAnInstanceHandlerStopsBeforeSend(): void
+    {
+        $spool = $this->registerCapture();
+
+        $site = new RecordingTransport();
+        $mailer = new SwapFailingCraftMailer(['transport' => $site, 'from' => 'site@example.test']);
+        $mailer->failSwap = true;
+        $instanceHandlerRan = false;
+        $mailer->on(BaseMailer::EVENT_BEFORE_SEND, static function(MailEvent $event) use (&$instanceHandlerRan): void {
+            $instanceHandlerRan = true;
+            $event->handled = true;
+        });
+
+        $sent = $mailer->compose()->setTo('a@example.test')->setSubject('Not swapped')->setTextBody('a')->send();
+
+        self::assertFalse($sent, 'the send is cancelled');
+        self::assertFalse($instanceHandlerRan, 'the guard runs before the instance handlers');
+        self::assertSame([], $site->sent, 'never sent through the site transport');
+        self::assertSame([], $this->capturedFiles());
+        self::assertSame([MailSpool::EVENT_WRITE_FAILED => 1], $spool->getCounts());
+        self::assertSame('swap_failed', $this->events()[0]['reason']);
+
+        $mailer->failSwap = false;
+        self::assertTrue($mailer->compose()->setTo('a@example.test')->setSubject('Swapped')->setTextBody('a')->send());
+        self::assertSame([], $site->sent);
+    }
+
+    public function testAGuardLeftByASendThatNeverReachedBeforeSendDoesNotCancelTheNextOne(): void
+    {
+        $this->registerCapture();
+
+        $site = new RecordingTransport();
+        $mailer = new SwapFailingCraftMailer(['transport' => $site, 'from' => 'site@example.test']);
+        $message = $mailer->compose()->setTo('a@example.test')->setSubject('Retried')->setTextBody('a');
+
+        $mailer->failSwap = true;
+        $mailer->trigger(CraftMailer::EVENT_BEFORE_PREP, new MailEvent(['message' => $message]));
+        $mailer->failSwap = false;
+
+        self::assertTrue($mailer->send($message));
+        self::assertSame([], $site->sent);
+        self::assertCount(1, $this->capturedFiles());
+    }
+
+    public function testAFailedSwapAtSendCancelsTheSendAndLaterHandlersCannotReviveIt(): void
+    {
+        $spool = $this->registerCapture();
+        $this->listen(BaseMailer::class, BaseMailer::EVENT_BEFORE_SEND, static function(MailEvent $event): void {
+            $event->isValid = true;
+        });
+
+        $site = new RecordingTransport();
+        $mailer = new SwapFailingBridgeMailer(['transport' => $site]);
+        $mailer->failSwap = true;
+
+        $sent = $mailer->compose()->setFrom('site@example.test')->setTo('a@example.test')->setSubject('Not swapped')->setTextBody('a')->send();
+
+        self::assertFalse($sent);
+        self::assertSame([], $site->sent);
+        self::assertSame([MailSpool::EVENT_WRITE_FAILED => 1], $spool->getCounts());
+    }
+
+    public function testTheReassertionUndoesAnEarlierHandlersTransportChange(): void
+    {
+        $site = new RecordingTransport();
+        $this->listen(BaseMailer::class, BaseMailer::EVENT_BEFORE_SEND, static function(MailEvent $event) use ($site): void {
+            $event->sender->setTransport($site);
+        });
+        $this->registerCapture();
+
+        $mailer = new CraftMailer(['transport' => $site, 'from' => 'site@example.test']);
+        self::assertTrue($mailer->compose()->setTo('a@example.test')->setSubject('Swapped back')->setTextBody('a')->send());
+
+        self::assertSame([], $site->sent);
+        self::assertCount(1, $this->capturedFiles());
+    }
+
+    public function testReassertLastMovesTheReassertionBehindHandlersRegisteredAfterLedge(): void
+    {
+        $this->registerCapture();
+        $site = new RecordingTransport();
+        $this->listen(BaseMailer::class, BaseMailer::EVENT_BEFORE_SEND, static function(MailEvent $event) use ($site): void {
+            $event->sender->setTransport($site);
+        });
+
+        $mailer = new CraftMailer(['transport' => $site, 'from' => 'site@example.test']);
+        $mailer->compose()->setTo('a@example.test')->setSubject('Before')->setTextBody('a')->send();
+        self::assertCount(1, $site->sent, 'a handler registered after Ledge wins until reassertLast() runs');
+
+        SandboxMailCapture::reassertLast();
+        $mailer->compose()->setTo('a@example.test')->setSubject('After')->setTextBody('a')->send();
+
+        self::assertCount(1, $site->sent);
+        self::assertCount(1, $this->capturedFiles());
+    }
+
+    public function testDkimSignedMailKeepsItsBodyAndBcc(): void
+    {
+        $this->registerCapture();
+
+        $site = new RecordingTransport();
+        $mailer = $this->withDkim(new CraftMailer(['transport' => $site, 'from' => 'site@example.test']));
+
+        self::assertTrue($mailer->compose()->setTo('a@example.test')->setBcc('hidden@example.test')
+            ->setSubject('Signed — café')->setTextBody('SIGNED-TEXT')->setHtmlBody('<p>SIGNED-HTML</p>')->send());
+        self::assertTrue($mailer->compose()->setBcc('only-hidden@example.test')
+            ->setSubject('Bcc only')->setTextBody('BCC-ONLY-TEXT')->send());
+
+        self::assertSame([], $site->sent);
+        $records = $this->recordsBySubject();
+
+        $signed = $records['Signed — café'];
+        self::assertNull($signed['body_unavailable']);
+        self::assertSame('SIGNED-TEXT', $signed['text']);
+        self::assertSame('<p>SIGNED-HTML</p>', $signed['html']);
+        self::assertSame([['address' => 'hidden@example.test', 'name' => '']], $signed['bcc']);
+        self::assertSame(['a@example.test', 'hidden@example.test'], $signed['envelope']['recipients']);
+
+        $bccOnly = $records['Bcc only'];
+        self::assertSame('BCC-ONLY-TEXT', $bccOnly['text']);
+        self::assertSame(['only-hidden@example.test'], $bccOnly['envelope']['recipients']);
+    }
+
+    public function testEncryptedMailIsCapturedFromBeforeEncryption(): void
+    {
+        $this->registerCapture();
+
+        $site = new RecordingTransport();
+        $mailer = $this->withEncryption(new CraftMailer(['transport' => $site, 'from' => 'site@example.test']));
+
+        self::assertTrue($mailer->compose()->setTo('a@example.test')->setBcc('hidden@example.test')
+            ->setSubject('Encrypted')->setTextBody('PLAIN-TEXT')->send());
+
+        $record = $this->capturedRecords()[0];
+        self::assertSame([], $site->sent);
+        self::assertNull($record['body_unavailable']);
+        self::assertSame('PLAIN-TEXT', $record['text']);
+        self::assertSame([['address' => 'hidden@example.test', 'name' => '']], $record['bcc']);
+    }
+
+    public function testNestedSignedSendsEachKeepTheirOwnMessage(): void
+    {
+        $this->registerCapture();
+
+        $mailer = $this->withDkim(new CraftMailer(['transport' => new RecordingTransport(), 'from' => 'site@example.test']));
+        $kept = new \ArrayObject();
+        $this->listen(BaseMailer::class, BaseMailer::EVENT_BEFORE_SEND, static function(MailEvent $event) use ($mailer, $kept): void {
+            $subject = $event->message->getSubject();
+
+            if ($subject === 'Cancelled') {
+                $event->isValid = false;
+            } elseif ($subject === 'Outer') {
+                $mailer->compose()->setTo('inner@example.test')->setSubject('Inner')->setTextBody('INNER-BODY')->send();
+                $cancelled = $mailer->compose()->setTo('outer@example.test')->setSubject('Cancelled')->setTextBody('CANCELLED-BODY');
+                $kept->append($cancelled);
+                self::assertFalse($cancelled->send());
+            }
+        });
+        SandboxMailCapture::reassertLast();
+
+        self::assertTrue($mailer->compose()->setTo('outer@example.test')->setSubject('Outer')->setTextBody('OUTER-BODY')->send());
+
+        $records = $this->recordsBySubject();
+        self::assertSame(['Inner', 'Outer'], array_keys($records));
+        self::assertSame('OUTER-BODY', $records['Outer']['text']);
+        self::assertSame('INNER-BODY', $records['Inner']['text']);
     }
 
     public function testFileTransportIsTurnedOff(): void
@@ -259,9 +564,21 @@ final class SandboxMailCaptureTest extends TestCase
         }
 
         self::assertSame([], $site->sent, 'a failed capture is a lost capture, never a real send');
-        self::assertInstanceOf(SandboxCaptureTransport::class, $mailer->getTransport());
+        self::assertInstanceOf(SandboxCaptureTransport::class, $this->transportOf($mailer));
         self::assertSame([MailSpool::EVENT_WRITE_FAILED => 2], $spool->getCounts());
         self::assertSame([], $this->capturedFiles());
+    }
+
+    public function testAFailureWhileBuildingTheRecordReturnsNormallyFromACraftMailer(): void
+    {
+        $spool = $this->registerCapture();
+
+        $site = new RecordingTransport();
+        $mailer = new CraftMailer(['transport' => $site, 'from' => 'site@example.test', 'messageClass' => ExplodingMessage::class]);
+
+        self::assertTrue($mailer->compose()->setTo('a@example.test')->setSubject('Explodes')->setTextBody('a')->send());
+        self::assertSame([], $site->sent);
+        self::assertSame([MailSpool::EVENT_WRITE_FAILED => 1], $spool->getCounts());
     }
 
     public function testMailPastThePendingLimitIsDroppedAndCounted(): void
@@ -290,8 +607,22 @@ final class SandboxMailCaptureTest extends TestCase
         $files = $this->capturedFiles();
         self::assertCount(1, $files);
         self::assertSame(0600, fileperms($files[0]) & 0777);
+        self::assertSame(0600, fileperms($this->spoolDir . '/' . MailSpool::LOCK_FILE) & 0777);
         self::assertSame([], glob($this->spoolDir . '/.tmp-*'));
         self::assertMatchesRegularExpression('/^[0-7][0-9A-HJKMNP-TV-Z]{25}\.json$/', basename($files[0]));
+    }
+
+    public function testAFileThatCannotBeMadePrivateIsNotWritten(): void
+    {
+        $spool = new UnchmoddableSpool($this->spoolDir);
+        $this->registerCapture($spool);
+
+        $mailer = new SymfonyBridgeMailer(['transport' => new RecordingTransport()]);
+        self::assertTrue($mailer->compose()->setFrom('site@example.test')->setTo('a@example.test')->setSubject('Public')->setTextBody('a')->send());
+
+        self::assertSame([], $this->capturedFiles());
+        self::assertSame([], glob($this->spoolDir . '/.tmp-*'));
+        self::assertSame([MailSpool::EVENT_WRITE_FAILED => 1], $spool->getCounts());
     }
 
     public function testTheSendingEmailLogLineIsKeptOutOfTheLogs(): void
@@ -342,6 +673,74 @@ final class SandboxMailCaptureTest extends TestCase
         return $spool;
     }
 
+    private function listen(string $class, string $name, callable $handler): void
+    {
+        Event::on($class, $name, $handler);
+        $this->extraHandlers[] = [$class, $name, $handler];
+    }
+
+    /**
+     * The transport a mailer holds; `getTransport()` is private on the
+     * Craft 5 bridge.
+     */
+    private function transportOf(SymfonyBridgeMailer $mailer): mixed
+    {
+        $property = new ReflectionProperty(SymfonyBridgeMailer::class, '_transport');
+        $property->setAccessible(true);
+
+        return $property->getValue($mailer);
+    }
+
+    /**
+     * @template T of SymfonyBridgeMailer
+     * @param T $mailer
+     * @return T
+     */
+    private function withDkim(SymfonyBridgeMailer $mailer): SymfonyBridgeMailer
+    {
+        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        if ($key === false || !openssl_pkey_export($key, $pem)) {
+            self::markTestSkipped('openssl could not create a key.');
+        }
+
+        $signer = new DkimSigner($pem, 'example.test', 'ledge');
+
+        if (property_exists(SymfonyBridgeMailer::class, 'signer') && (new ReflectionProperty(SymfonyBridgeMailer::class, 'signer'))->isPublic()) {
+            $mailer->signer = new DkimMessageSigner($signer);
+
+            return $mailer;
+        }
+
+        return $mailer->withSigner($signer);
+    }
+
+    /**
+     * @template T of SymfonyBridgeMailer
+     * @param T $mailer
+     * @return T
+     */
+    private function withEncryption(SymfonyBridgeMailer $mailer): SymfonyBridgeMailer
+    {
+        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        $csr = $key === false ? false : openssl_csr_new(['commonName' => 'ledge-test'], $key);
+        $certificate = $csr === false ? false : openssl_csr_sign($csr, null, $key, 1);
+        if ($certificate === false || !openssl_x509_export($certificate, $pem)) {
+            self::markTestSkipped('openssl could not create a certificate.');
+        }
+
+        $path = $this->spoolDir . '/cert.pem';
+        file_put_contents($path, $pem);
+        $encrypter = new SMimeEncrypter($path);
+
+        if (property_exists(SymfonyBridgeMailer::class, 'encrypter')) {
+            $mailer->encrypter = new SMimeMessageEncrypter($encrypter);
+
+            return $mailer;
+        }
+
+        return $mailer->withEncryptor($encrypter);
+    }
+
     /**
      * Built without the stand-in app: validation translates its messages
      * through the real one.
@@ -377,6 +776,20 @@ final class SandboxMailCaptureTest extends TestCase
             static fn(string $file): array => json_decode((string)file_get_contents($file), true, 512, JSON_THROW_ON_ERROR),
             $this->capturedFiles(),
         );
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    private function recordsBySubject(): array
+    {
+        $records = [];
+        foreach ($this->capturedRecords() as $record) {
+            $records[$record['subject']] = $record;
+        }
+        ksort($records);
+
+        return $records;
     }
 
     /**
@@ -434,6 +847,63 @@ final class FailingSpool extends MailSpool
     public function write(string $id, string $json): void
     {
         throw new RuntimeException('Disk full.');
+    }
+}
+
+final class UnchmoddableSpool extends MailSpool
+{
+    protected function makePrivate(string $path): bool
+    {
+        return false;
+    }
+}
+
+final class SwapFailingCraftMailer extends CraftMailer
+{
+    public bool $failSwap = false;
+
+    public function setTransport($transport): void
+    {
+        if ($this->failSwap) {
+            throw new RuntimeException('No swapping.');
+        }
+
+        parent::setTransport($transport);
+    }
+}
+
+final class SwapFailingBridgeMailer extends SymfonyBridgeMailer
+{
+    public bool $failSwap = false;
+
+    public function setTransport($transport): void
+    {
+        if ($this->failSwap) {
+            throw new RuntimeException('No swapping.');
+        }
+
+        parent::setTransport($transport);
+    }
+}
+
+final class ExplodingEmail extends Email
+{
+    public function getHtmlBody(): mixed
+    {
+        throw new \LogicException('Body unavailable.');
+    }
+}
+
+final class ExplodingMessage extends \craft\mail\Message
+{
+    public function __construct(array $config = [])
+    {
+        parent::__construct($config);
+
+        $email = new ExplodingEmail();
+        $property = new ReflectionProperty(\yii\symfonymailer\Message::class, 'email');
+        $property->setAccessible(true);
+        $property->setValue($this, $email);
     }
 }
 

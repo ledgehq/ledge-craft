@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 namespace ledgehq\craftledge\mail;
 
+use Closure;
 use Craft;
 use craft\mail\Mailer as CraftMailer;
 use ledgehq\craftledge\Ledge;
 use ledgehq\craftledge\models\Settings;
+use Symfony\Component\Mime\Email;
 use Throwable;
+use WeakMap;
 use yii\base\Event;
-use yii\log\Target;
 use yii\mail\BaseMailer;
 use yii\mail\MailEvent;
 use yii\symfonymailer\Mailer as SymfonyBridgeMailer;
@@ -30,6 +32,9 @@ final class SandboxMailCapture
     public const SEND_LOG_CATEGORY = 'yii\mail\BaseMailer::send';
 
     private static ?SandboxCaptureTransport $transport = null;
+
+    /** @var WeakMap<SymfonyBridgeMailer, Closure>|null guards waiting to cancel a send whose swap failed */
+    private static ?WeakMap $guards = null;
 
     /**
      * Registers the capture handlers when this process runs in a sandbox and
@@ -94,10 +99,31 @@ final class SandboxMailCapture
     /**
      * Runs from `craft\mail\Mailer::send()` before Yii's `beforeSend`, so the
      * swap has happened before any `beforeSend` handler can stop the event.
+     * If the swap fails, a guard prepended to the mailer's own `beforeSend`
+     * handlers cancels this send before any of them runs: Craft ignores
+     * `isValid` on this event, and an instance handler that sets `handled`
+     * would otherwise keep the class-level handlers below from cancelling it.
      */
     public static function beforePrep(Event $event): void
     {
-        self::swapTransport($event->sender);
+        self::keepSendLinesOutOfLogs();
+
+        $mailer = $event->sender;
+        $message = $event instanceof MailEvent ? $event->message : null;
+
+        if (!$mailer instanceof SymfonyBridgeMailer) {
+            return;
+        }
+
+        self::expect($message);
+
+        if (self::swapTransport($mailer)) {
+            self::removeGuard($mailer);
+            return;
+        }
+
+        self::countCancelled();
+        self::cancelOnSend($mailer, $message);
     }
 
     /**
@@ -116,11 +142,12 @@ final class SandboxMailCapture
             return;
         }
 
-        if (!self::swapTransport($mailer)) {
-            $event->isValid = false;
-        }
-
         self::keepSendLinesOutOfLogs();
+        self::expect($event->message);
+
+        if (!self::swapTransport($mailer)) {
+            self::cancel($event);
+        }
     }
 
     /**
@@ -129,18 +156,40 @@ final class SandboxMailCapture
      */
     public static function reassertBeforeSend(MailEvent $event): void
     {
-        if ($event->sender instanceof SymfonyBridgeMailer && !self::swapTransport($event->sender)) {
-            $event->isValid = false;
+        if (!$event->sender instanceof SymfonyBridgeMailer) {
+            return;
         }
+
+        self::expect($event->message);
+
+        if (!self::swapTransport($event->sender)) {
+            self::cancel($event);
+        }
+    }
+
+    /**
+     * Moves the re-assertion back to the end of the class-level `beforeSend`
+     * handlers, behind any that plugins loading after Ledge registered.
+     * Called once every plugin has initialised.
+     */
+    public static function reassertLast(): void
+    {
+        if (self::$transport === null) {
+            return;
+        }
+
+        Event::off(BaseMailer::class, BaseMailer::EVENT_BEFORE_SEND, [self::class, 'reassertBeforeSend']);
+        Event::on(BaseMailer::class, BaseMailer::EVENT_BEFORE_SEND, [self::class, 'reassertBeforeSend']);
+        self::keepSendLinesOutOfLogs();
     }
 
     /**
      * Returns false when the swap failed, so the send can be cancelled
      * rather than go out through the site's own transport.
      */
-    private static function swapTransport(mixed $mailer): bool
+    private static function swapTransport(SymfonyBridgeMailer $mailer): bool
     {
-        if (!$mailer instanceof SymfonyBridgeMailer || self::$transport === null) {
+        if (self::$transport === null) {
             return true;
         }
 
@@ -156,11 +205,85 @@ final class SandboxMailCapture
         }
     }
 
+    /**
+     * Hands the message's Symfony email to the transport before a signer or
+     * encrypter can replace it. Best effort: without it, signed and
+     * encrypted mail is captured as headers and recipients only.
+     */
+    private static function expect(mixed $message): void
+    {
+        if (self::$transport === null || !is_object($message) || !method_exists($message, 'getSymfonyEmail')) {
+            return;
+        }
+
+        try {
+            $email = $message->getSymfonyEmail();
+            if ($email instanceof Email) {
+                self::$transport->expect($email);
+            }
+        } catch (Throwable) {
+        }
+    }
+
+    private static function cancel(MailEvent $event): void
+    {
+        $event->isValid = false;
+        $event->handled = true;
+        self::countCancelled();
+    }
+
+    /**
+     * The guard runs once, on the mailer's next `beforeSend`, and cancels it
+     * if it is this message's.
+     */
+    private static function cancelOnSend(SymfonyBridgeMailer $mailer, mixed $message): void
+    {
+        try {
+            self::removeGuard($mailer);
+
+            $guard = static function(MailEvent $event) use ($message): void {
+                if ($event->sender instanceof SymfonyBridgeMailer) {
+                    self::removeGuard($event->sender);
+                }
+
+                if ($event->message === $message) {
+                    $event->isValid = false;
+                    $event->handled = true;
+                }
+            };
+
+            $mailer->on(BaseMailer::EVENT_BEFORE_SEND, $guard, null, false);
+            self::$guards ??= new WeakMap();
+            self::$guards[$mailer] = $guard;
+        } catch (Throwable) {
+        }
+    }
+
+    private static function removeGuard(SymfonyBridgeMailer $mailer): void
+    {
+        if (self::$guards === null || !isset(self::$guards[$mailer])) {
+            return;
+        }
+
+        $mailer->off(BaseMailer::EVENT_BEFORE_SEND, self::$guards[$mailer]);
+        unset(self::$guards[$mailer]);
+    }
+
+    /**
+     * Counts a send cancelled because the transport couldn't be swapped.
+     * Each cancellation stops the handlers after it, so a send is counted
+     * once.
+     */
+    private static function countCancelled(): void
+    {
+        self::$transport?->getSpool()->recordEvent(MailSpool::EVENT_WRITE_FAILED, ['reason' => 'swap_failed']);
+    }
+
     private static function keepSendLinesOutOfLogs(): void
     {
         try {
             foreach (Craft::$app->getLog()->targets as $target) {
-                if ($target instanceof Target && !in_array(self::SEND_LOG_CATEGORY, $target->except, true)) {
+                if (!in_array(self::SEND_LOG_CATEGORY, $target->except, true)) {
                     $target->except[] = self::SEND_LOG_CATEGORY;
                 }
             }
@@ -177,5 +300,6 @@ final class SandboxMailCapture
         Event::off(BaseMailer::class, BaseMailer::EVENT_BEFORE_SEND, [self::class, 'beforeSend']);
         Event::off(BaseMailer::class, BaseMailer::EVENT_BEFORE_SEND, [self::class, 'reassertBeforeSend']);
         self::$transport = null;
+        self::$guards = null;
     }
 }
