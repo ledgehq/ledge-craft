@@ -179,7 +179,8 @@ return [
     // 'acquireAllowedHosts' => ['ledgehq.app', '*.ledgehq.app'],
 
     // fnmatch patterns of env vars to leave out of the acquisition manifest.
-    // The plugin's own LEDGE_* auth material is always excluded.
+    // The plugin's own LEDGE_* auth material is always excluded (all LEDGE_*
+    // variables except LEDGE_SANDBOX_EMAIL_CAPTURE).
     // 'acquireEnvDenylist' => ['DB_*', 'CRAFT_DB_*', '*_PASSWORD*', '*_SECRET*', '*_TOKEN*', '*_API_KEY*'],
 
     // 'acquireMaxBundleBytes' => 524288000,
@@ -195,4 +196,16 @@ return [
     // File-config only (never read from the environment) because it is a
     // trust anchor. You should not need to change this.
     // 'ledgeBaseUrl' => 'https://my.ledgehq.app',
+
+    // ---------------------------------------------------------------------
+    // Sandbox email
+    // ---------------------------------------------------------------------
+
+    // In a Ledge sandbox (LEDGE_SANDBOX=true), catch the email the site sends
+    // and show it on the update run in Ledge instead of sending it. Off leaves
+    // mail to the site's own mail settings, so without an environment
+    // override of those it sends for real. Set it here (committed, so the
+    // sandbox has it) or as LEDGE_SANDBOX_EMAIL_CAPTURE in the site's
+    // environment overrides in Ledge. Has no effect outside a sandbox.
+    // 'sandboxEmailCapture' => true,
 ];

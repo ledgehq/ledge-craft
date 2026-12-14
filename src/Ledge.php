@@ -13,6 +13,7 @@ use craft\helpers\App;
 use craft\web\twig\variables\CraftVariable;
 use craft\web\UrlManager;
 use ledgehq\craftledge\console\controllers\DefaultController;
+use ledgehq\craftledge\mail\SandboxMailCapture;
 use ledgehq\craftledge\models\Settings;
 use ledgehq\craftledge\services\AcquireService;
 use ledgehq\craftledge\services\ContentService;
@@ -82,6 +83,12 @@ class Ledge extends Plugin
             $variable = $event->sender;
             $variable->set('ledge', LedgeVariable::class);
         });
+
+        // Not deferred to onInit(), which runs only after every plugin has
+        // initialised: mail sent from their init() would not be captured.
+        if (self::isSandbox()) {
+            SandboxMailCapture::register($this->getSettings());
+        }
 
         Craft::$app->onInit(function() {
             $this->registerRoutes();

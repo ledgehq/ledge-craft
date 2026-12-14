@@ -60,6 +60,12 @@ src/
 │   ├── DependenciesController.php # Composer package inventory
 │   ├── HealthController.php       # /health endpoint
 │   └── UrisController.php         # Public URL map (opt-in)
+├── mail/
+│   ├── CaptureRecord.php          # Bounded JSON record of a captured sandbox email
+│   ├── MailSpool.php              # LEDGE_SANDBOX_MAIL_DIR: atomic writes, pending cap, .events
+│   ├── SandboxCaptureTransport.php # Symfony transport that writes to the spool, never sends
+│   ├── SandboxMailCapture.php     # Mailer event handlers, registered in Ledge::init() in a sandbox
+│   └── Ulid.php                   # Pure-PHP ULID (Craft 4 has no symfony/uid)
 ├── models/
 │   └── Settings.php       # Plugin settings (Settings::fromConfig resolves config > env > default)
 ├── services/

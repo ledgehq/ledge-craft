@@ -37,6 +37,34 @@ final class ManifestBuilderTest extends TestCase
         $this->assertSame(['CRAFT_ENVIRONMENT' => 'production'], $manifest['env']);
     }
 
+    public function testTheSandboxEmailCaptureSettingReachesTheSandbox(): void
+    {
+        $manifest = (new ManifestBuilder())->build([
+            'LEDGE_SANDBOX_EMAIL_CAPTURE' => 'false',
+            'LEDGE_SECRET_KEY' => 'shared-key',
+            'LEDGE_SANDBOX' => 'true',
+            'LEDGE_SANDBOX_EMAIL_CAPTURE_DIR' => '/tmp',
+            'ledge_sandbox_email_capture' => 'false',
+            'LEDGE_ACQUIRE_ENABLED' => 'true',
+            'CRAFT_ENVIRONMENT' => 'production',
+        ], []);
+
+        $this->assertSame([
+            'CRAFT_ENVIRONMENT' => 'production',
+            'LEDGE_SANDBOX_EMAIL_CAPTURE' => 'false',
+        ], $manifest['env']);
+    }
+
+    public function testTheOperatorDenylistStillAppliesToTheAllowedSetting(): void
+    {
+        $manifest = (new ManifestBuilder(['*_CAPTURE']))->build([
+            'LEDGE_SANDBOX_EMAIL_CAPTURE' => 'false',
+            'CRAFT_ENVIRONMENT' => 'production',
+        ], []);
+
+        $this->assertSame(['CRAFT_ENVIRONMENT' => 'production'], $manifest['env']);
+    }
+
     public function testOperatorDenylistExcludesMatchingVars(): void
     {
         $manifest = (new ManifestBuilder(['DB_*', '*_SECRET*', '*_API_KEY']))->build([

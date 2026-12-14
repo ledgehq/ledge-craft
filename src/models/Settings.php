@@ -113,6 +113,8 @@ class Settings extends Model
     public int $acquireJobTtr = 3600;
     public int $acquireJobPriority = 15;
 
+    public bool $sandboxEmailCapture = true;
+
     /**
      * Builds the effective settings from a `config/ledge.php` array: explicit
      * config keys win, absent keys fall back to their `LEDGE_*` env var, and
@@ -251,6 +253,17 @@ class Settings extends Model
     public function isContentEnabled(): bool
     {
         return $this->contentEnabled;
+    }
+
+    /**
+     * Whether a Ledge sandbox catches the email the site sends (on by
+     * default). Only read where `LEDGE_SANDBOX` is set; off leaves mail to
+     * the site's own mail settings, so without an override of those it
+     * sends for real.
+     */
+    public function isSandboxEmailCaptureEnabled(): bool
+    {
+        return $this->sandboxEmailCapture;
     }
 
     /**

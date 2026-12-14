@@ -90,6 +90,7 @@ class HealthService extends Component
             'cpUrl' => $this->getCpUrl(),
             'acquireEnabled' => $settings->isAcquireEnabled(),
             'backupProfileSupported' => true,
+            'sandboxEmailCaptureSupported' => true,
         ];
 
         if ($settings->isDependenciesEnabled()) {
