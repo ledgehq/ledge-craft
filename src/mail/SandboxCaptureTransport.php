@@ -25,9 +25,11 @@ use WeakReference;
  *
  * Mailers sign and encrypt before calling the transport, which then gets a
  * new message without the Bcc header or a readable body. The mailer event
- * handlers hand over each `Email` before that happens (expect()); the
- * transport matches what arrives against those, so signed and encrypted
- * mail is captured from the message as it was before signing.
+ * handlers hand over each `Email` before that happens (expect()), giving it
+ * a Message-ID if it has none, which the signed or encrypted copy keeps.
+ * The transport captures the copy from its `Email` only when exactly one
+ * handed-over `Email` matches it; otherwise it keeps the copy's headers and
+ * envelope only, so a body or Bcc is never taken from another message.
  */
 class SandboxCaptureTransport implements TransportInterface
 {
@@ -55,10 +57,20 @@ class SandboxCaptureTransport implements TransportInterface
     /**
      * Notes an `Email` that is about to be sent, so it can be captured as
      * it is now even if a signer or encrypter replaces it before it gets
-     * here. Held weakly: a send that never arrives costs nothing.
+     * here. Held weakly: a send that never arrives costs nothing. An
+     * `Email` without a Message-ID gets one (once it has a sender), so its
+     * signed or encrypted copy can be told apart from other mail.
      */
     public function expect(Email $email): void
     {
+        try {
+            $headers = $email->getHeaders();
+            if (!$headers->has('Message-ID') && ($headers->has('From') || $headers->has('Sender'))) {
+                $headers->addIdHeader('Message-ID', $email->generateMessageId());
+            }
+        } catch (Throwable) {
+        }
+
         try {
             $this->prune();
 
@@ -128,32 +140,53 @@ class SandboxCaptureTransport implements TransportInterface
 
     /**
      * The expected `Email` this message was made from: the same object when
-     * nothing replaced it, otherwise the latest one whose addresses and
-     * subject match the signed or encrypted message. Expected emails
-     * stacked above it belong to nested sends that were cancelled, and are
-     * dropped with it.
+     * nothing replaced it; for a signed or encrypted copy, the one expected
+     * `Email` with the same Message-ID, addresses and subject. Null when
+     * none or more than one match.
      */
     private function claim(RawMessage $message): ?Email
     {
         try {
             $this->prune();
-            $fingerprint = $message instanceof Message && !$message instanceof Email
-                ? self::fingerprint($message->getHeaders())
-                : null;
 
-            for ($i = count($this->expected) - 1; $i >= 0; $i--) {
-                $email = $this->expected[$i]->get();
+            if ($message instanceof Email) {
+                foreach ($this->expected as $i => $reference) {
+                    if ($reference->get() === $message) {
+                        array_splice($this->expected, $i, 1);
+                        break;
+                    }
+                }
 
-                if ($email !== null && ($email === $message || ($fingerprint !== null && self::fingerprint($email->getHeaders()) === $fingerprint))) {
-                    array_splice($this->expected, $i);
+                return null;
+            }
 
-                    return $email;
+            if (!$message instanceof Message) {
+                return null;
+            }
+
+            $headers = $message->getHeaders();
+            $withBcc = $headers->has('Bcc');
+            $fingerprint = self::fingerprint($headers, $withBcc);
+            $matches = [];
+
+            foreach ($this->expected as $i => $reference) {
+                $email = $reference->get();
+                if ($email !== null && self::fingerprint($email->getHeaders(), $withBcc) === $fingerprint) {
+                    $matches[$i] = $email;
                 }
             }
-        } catch (Throwable) {
-        }
 
-        return null;
+            if (count($matches) !== 1) {
+                return null;
+            }
+
+            $i = array_key_first($matches);
+            array_splice($this->expected, $i, 1);
+
+            return $matches[$i];
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     private function prune(): void
@@ -164,11 +197,16 @@ class SandboxCaptureTransport implements TransportInterface
         ));
     }
 
-    private static function fingerprint(Headers $headers): string
+    private static function fingerprint(Headers $headers, bool $withBcc): string
     {
         $parts = [];
+        $names = ['Message-ID', 'From', 'To', 'Cc', 'Reply-To', 'Subject'];
 
-        foreach (['From', 'To', 'Cc', 'Reply-To', 'Subject'] as $name) {
+        if ($withBcc) {
+            $names[] = 'Bcc';
+        }
+
+        foreach ($names as $name) {
             $header = $headers->get($name);
             $parts[] = $header === null ? '' : $header->getBodyAsString();
         }

@@ -61,6 +61,7 @@ src/
 ├── mail/
 │   ├── CaptureRecord.php          # Bounded JSON record of a captured sandbox email
 │   ├── MailSpool.php              # LEDGE_SANDBOX_MAIL_DIR: atomic 0600 writes, flock'd pending cap, .events
+│   ├── SandboxCaptureException.php # Thrown to abort a send when the capture transport can't be put in place
 │   ├── SandboxCaptureTransport.php # Symfony transport that writes to the spool, never sends
 │   ├── SandboxMailCapture.php     # Mailer event handlers, registered in Ledge::init() in a sandbox
 │   └── Ulid.php                   # Pure-PHP ULID (Craft 4 has no symfony/uid)
