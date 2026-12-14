@@ -305,12 +305,11 @@ final class CaptureRecordTest extends TestCase
     {
         $email = (new Email())->from('site@example.test')->to('a@example.test')->bcc('hidden@example.test')->subject('Signed')->text('SIGNED-BODY');
         $other = (new Email())->from('site@example.test')->to('a@example.test')->subject('Another')->text('OTHER-BODY');
-        $signed = $this->dkim()->sign($email);
 
         $transport = new SandboxCaptureTransport(new MailSpool($this->dir));
         $transport->expect($email);
         $transport->expect($other);
-        $transport->send($signed);
+        $transport->send($this->dkim()->sign($email));
 
         $record = $this->onlyRecord();
         self::assertNull($record['body_unavailable']);
@@ -332,6 +331,39 @@ final class CaptureRecordTest extends TestCase
         self::assertSame('Different', $record['subject']);
         self::assertSame(CaptureRecord::BODY_UNAVAILABLE_SIGNED_OR_ENCRYPTED, $record['body_unavailable']);
         self::assertNull($record['text']);
+    }
+
+    public function testSeveralMatchingExpectedEmailsFallBackToMetadata(): void
+    {
+        $first = (new Email())->from('site@example.test')->to('a@example.test')->bcc('first@example.test')->subject('Same')->text('FIRST-BODY');
+        $second = (new Email())->from('site@example.test')->to('a@example.test')->bcc('second@example.test')->subject('Same')->text('SECOND-BODY');
+        $first->getHeaders()->addIdHeader('Message-ID', 'same-id@example.test');
+        $second->getHeaders()->addIdHeader('Message-ID', 'same-id@example.test');
+
+        $transport = new SandboxCaptureTransport(new MailSpool($this->dir));
+        $transport->expect($first);
+        $transport->expect($second);
+        $transport->send($this->dkim()->sign($second));
+
+        $record = $this->onlyRecord();
+        $json = json_encode($record);
+        self::assertSame(CaptureRecord::BODY_UNAVAILABLE_SIGNED_OR_ENCRYPTED, $record['body_unavailable']);
+        self::assertSame([], $record['bcc']);
+        self::assertStringNotContainsString('BODY', (string)$json);
+    }
+
+    public function testAnExpectedEmailGetsAMessageIdItsSignedCopyKeeps(): void
+    {
+        $email = (new Email())->from('site@example.test')->to('a@example.test')->subject('Same')->text('REAL-BODY');
+        $twin = (new Email())->from('site@example.test')->to('a@example.test')->subject('Same')->text('TWIN-BODY');
+
+        $transport = new SandboxCaptureTransport(new MailSpool($this->dir));
+        $transport->expect($twin);
+        $transport->expect($email);
+        self::assertTrue($email->getHeaders()->has('Message-ID'));
+        $transport->send($this->dkim()->sign($email));
+
+        self::assertSame('REAL-BODY', $this->onlyRecord()['text']);
     }
 
     public function testTheTransportNeverThrows(): void

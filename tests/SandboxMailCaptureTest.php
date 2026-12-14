@@ -10,6 +10,7 @@ use craft\mail\Mailer as CraftMailer;
 use craft\mail\transportadapters\Smtp;
 use craft\models\MailSettings;
 use ledgehq\craftledge\mail\MailSpool;
+use ledgehq\craftledge\mail\SandboxCaptureException;
 use ledgehq\craftledge\mail\SandboxCaptureTransport;
 use ledgehq\craftledge\mail\SandboxMailCapture;
 use ledgehq\craftledge\models\Settings;
@@ -329,23 +330,37 @@ final class SandboxMailCaptureTest extends TestCase
         self::assertCount(1, $this->capturedFiles());
     }
 
-    public function testAFailedSwapAtPrepCancelsTheSendEvenWhenAnInstanceHandlerStopsBeforeSend(): void
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function instanceHandlerNames(): array
+    {
+        return [
+            'named handler' => [BaseMailer::EVENT_BEFORE_SEND],
+            'wildcard handler' => ['beforeS*'],
+        ];
+    }
+
+    /**
+     * @dataProvider instanceHandlerNames
+     */
+    public function testAFailedSwapAtPrepAbortsTheSendWhateverInstanceHandlersDo(string $handlerName): void
     {
         $spool = $this->registerCapture();
 
         $site = new RecordingTransport();
         $mailer = new SwapFailingCraftMailer(['transport' => $site, 'from' => 'site@example.test']);
         $mailer->failSwap = true;
-        $instanceHandlerRan = false;
-        $mailer->on(BaseMailer::EVENT_BEFORE_SEND, static function(MailEvent $event) use (&$instanceHandlerRan): void {
-            $instanceHandlerRan = true;
+        $mailer->on($handlerName, static function(MailEvent $event): void {
             $event->handled = true;
         });
 
-        $sent = $mailer->compose()->setTo('a@example.test')->setSubject('Not swapped')->setTextBody('a')->send();
+        try {
+            $mailer->compose()->setTo('a@example.test')->setSubject('Not swapped')->setTextBody('a')->send();
+            self::fail('the send must abort');
+        } catch (SandboxCaptureException) {
+        }
 
-        self::assertFalse($sent, 'the send is cancelled');
-        self::assertFalse($instanceHandlerRan, 'the guard runs before the instance handlers');
         self::assertSame([], $site->sent, 'never sent through the site transport');
         self::assertSame([], $this->capturedFiles());
         self::assertSame([MailSpool::EVENT_WRITE_FAILED => 1], $spool->getCounts());
@@ -354,26 +369,41 @@ final class SandboxMailCaptureTest extends TestCase
         $mailer->failSwap = false;
         self::assertTrue($mailer->compose()->setTo('a@example.test')->setSubject('Swapped')->setTextBody('a')->send());
         self::assertSame([], $site->sent);
+        self::assertCount(1, $this->capturedFiles());
     }
 
-    public function testAGuardLeftByASendThatNeverReachedBeforeSendDoesNotCancelTheNextOne(): void
+    public function testANestedSendFromAPrepHandlerCannotOutliveAFailedOuterSwap(): void
     {
         $this->registerCapture();
 
         $site = new RecordingTransport();
         $mailer = new SwapFailingCraftMailer(['transport' => $site, 'from' => 'site@example.test']);
-        $message = $mailer->compose()->setTo('a@example.test')->setSubject('Retried')->setTextBody('a');
-
         $mailer->failSwap = true;
-        $mailer->trigger(CraftMailer::EVENT_BEFORE_PREP, new MailEvent(['message' => $message]));
-        $mailer->failSwap = false;
+        $nestedAborted = 0;
+        $mailer->on(CraftMailer::EVENT_BEFORE_PREP, static function(MailEvent $event) use ($mailer, &$nestedAborted): void {
+            if ($event->message->getSubject() === 'Outer') {
+                try {
+                    $mailer->compose()->setTo('b@example.test')->setSubject('Nested')->setTextBody('b')->send();
+                } catch (SandboxCaptureException) {
+                    $nestedAborted++;
+                }
+            }
+        });
+        $mailer->on(BaseMailer::EVENT_BEFORE_SEND, static function(MailEvent $event): void {
+            $event->handled = true;
+        });
 
-        self::assertTrue($mailer->send($message));
-        self::assertSame([], $site->sent);
-        self::assertCount(1, $this->capturedFiles());
+        try {
+            $mailer->compose()->setTo('a@example.test')->setSubject('Outer')->setTextBody('a')->send();
+            self::fail('the send must abort');
+        } catch (SandboxCaptureException) {
+        }
+
+        self::assertSame(1, $nestedAborted, 'the nested send aborts on its own');
+        self::assertSame([], $site->sent, 'and the outer one still aborts, whatever a handler swallowed');
     }
 
-    public function testAFailedSwapAtSendCancelsTheSendAndLaterHandlersCannotReviveIt(): void
+    public function testAFailedSwapAtSendAbortsTheSend(): void
     {
         $spool = $this->registerCapture();
         $this->listen(BaseMailer::class, BaseMailer::EVENT_BEFORE_SEND, static function(MailEvent $event): void {
@@ -384,11 +414,36 @@ final class SandboxMailCaptureTest extends TestCase
         $mailer = new SwapFailingBridgeMailer(['transport' => $site]);
         $mailer->failSwap = true;
 
-        $sent = $mailer->compose()->setFrom('site@example.test')->setTo('a@example.test')->setSubject('Not swapped')->setTextBody('a')->send();
+        try {
+            $mailer->compose()->setFrom('site@example.test')->setTo('a@example.test')->setSubject('Not swapped')->setTextBody('a')->send();
+            self::fail('the send must abort');
+        } catch (SandboxCaptureException) {
+        }
 
-        self::assertFalse($sent);
         self::assertSame([], $site->sent);
         self::assertSame([MailSpool::EVENT_WRITE_FAILED => 1], $spool->getCounts());
+    }
+
+    public function testAFailedSwapAbortsSendMultipleWithoutSendingAnything(): void
+    {
+        $this->registerCapture();
+
+        $site = new RecordingTransport();
+        $mailer = new SwapFailingCraftMailer(['transport' => $site, 'from' => 'site@example.test']);
+        $messages = [
+            $mailer->compose()->setTo('a@example.test')->setSubject('First')->setTextBody('a'),
+            $mailer->compose()->setTo('b@example.test')->setSubject('Second')->setTextBody('b'),
+        ];
+        $mailer->failSwap = true;
+
+        try {
+            $mailer->sendMultiple($messages);
+            self::fail('the send must abort');
+        } catch (SandboxCaptureException) {
+        }
+
+        self::assertSame([], $site->sent);
+        self::assertSame([], $this->capturedFiles());
     }
 
     public function testTheReassertionUndoesAnEarlierHandlersTransportChange(): void
@@ -495,6 +550,36 @@ final class SandboxMailCaptureTest extends TestCase
         self::assertSame(['Inner', 'Outer'], array_keys($records));
         self::assertSame('OUTER-BODY', $records['Outer']['text']);
         self::assertSame('INNER-BODY', $records['Inner']['text']);
+    }
+
+    public function testACancelledNestedMessageWithTheSameHeadersNeverLendsItsBodyOrBcc(): void
+    {
+        $this->registerCapture();
+
+        $mailer = $this->withDkim(new CraftMailer(['transport' => new RecordingTransport(), 'from' => 'site@example.test']));
+        $kept = new \ArrayObject();
+        $this->listen(BaseMailer::class, BaseMailer::EVENT_BEFORE_SEND, static function(MailEvent $event) use ($mailer, $kept): void {
+            $text = $event->message->getSymfonyEmail()->getTextBody();
+
+            if ($text === 'CANCELLED-BODY') {
+                $event->isValid = false;
+            } elseif ($text === 'OUTER-BODY') {
+                $cancelled = $mailer->compose()->setTo('same@example.test')->setBcc('cancelled-hidden@example.test')
+                    ->setSubject('Same subject')->setTextBody('CANCELLED-BODY');
+                $kept->append($cancelled);
+                self::assertFalse($cancelled->send());
+            }
+        });
+        SandboxMailCapture::reassertLast();
+
+        self::assertTrue($mailer->compose()->setTo('same@example.test')->setBcc('outer-hidden@example.test')
+            ->setSubject('Same subject')->setTextBody('OUTER-BODY')->send());
+
+        $records = $this->capturedRecords();
+        self::assertCount(1, $records);
+        self::assertSame('OUTER-BODY', $records[0]['text']);
+        self::assertSame([['address' => 'outer-hidden@example.test', 'name' => '']], $records[0]['bcc']);
+        self::assertStringNotContainsString('cancelled', json_encode($records[0]));
     }
 
     public function testFileTransportIsTurnedOff(): void
