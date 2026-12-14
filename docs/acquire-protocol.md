@@ -195,7 +195,7 @@ do {
 
 `manifest.json` contains:
 
-- `env` — **every** process environment variable by default (the bundle already carries a full sealed DB dump, so the manifest's env vars are a minor incremental exposure). The site operator narrows this with `acquireEnvDenylist`, a list of `fnmatch` patterns matched case-insensitively (e.g. `['DB_*', '*_SECRET*', '*_API_KEY', 'AWS_*']`); `LEDGE_ACQUIRE_ENV_DENYLIST` (comma-separated) is an env fallback. The plugin's own auth material (`LEDGE_*`) is **always** excluded regardless of config — shipping it would let anyone with the bundle authenticate to this site's Ledge endpoints. Because the default denylist is empty, review it before enabling acquire on sites that keep unusual secrets in the environment.
+- `env` — **every** process environment variable by default (the bundle already carries a full sealed DB dump, so the manifest's env vars are a minor incremental exposure). The site operator narrows this with `acquireEnvDenylist`, a list of `fnmatch` patterns matched case-insensitively (e.g. `['DB_*', '*_SECRET*', '*_API_KEY', 'AWS_*']`); `LEDGE_ACQUIRE_ENV_DENYLIST` (comma-separated) is an env fallback. The plugin's own auth material (`LEDGE_*`) is **always** excluded regardless of config — shipping it would let anyone with the bundle authenticate to this site's Ledge endpoints. The one exception is `LEDGE_SANDBOX_EMAIL_CAPTURE`, matched by exact name, so a production opt-out of sandbox email capture reaches the sandbox; `acquireEnvDenylist` still applies to it. Because the default denylist is empty, review it before enabling acquire on sites that keep unusual secrets in the environment.
 - `php` — version + loaded extensions
 - `database` — driver + server version
 - `craft` — version + edition

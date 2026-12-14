@@ -191,6 +191,21 @@ final class SettingsTest extends TestCase
         $this->assertTrue($s->isUrisEnabled());
     }
 
+    public function testSandboxEmailCaptureIsOnByDefault(): void
+    {
+        $this->assertTrue(Settings::fromConfig([])->isSandboxEmailCaptureEnabled());
+        $this->assertSame('LEDGE_SANDBOX_EMAIL_CAPTURE', Settings::envName('sandboxEmailCapture'));
+    }
+
+    public function testSandboxEmailCaptureEnvAndConfig(): void
+    {
+        $this->env('LEDGE_SANDBOX_EMAIL_CAPTURE', 'false');
+
+        $this->assertFalse(Settings::fromConfig([])->isSandboxEmailCaptureEnabled());
+        $this->assertTrue(Settings::fromConfig(['sandboxEmailCapture' => true])->isSandboxEmailCaptureEnabled());
+        $this->assertTrue(Settings::fromConfig(['sandboxEmailCapture' => 'nonsense'])->isSandboxEmailCaptureEnabled());
+    }
+
     public function testContentDefaults(): void
     {
         $s = Settings::fromConfig([]);

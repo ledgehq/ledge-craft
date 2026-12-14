@@ -162,6 +162,28 @@ In Twig, `craft.ledge.isSandbox` keeps analytics, chat widgets and tracking pixe
 
 Both read the `LEDGE_SANDBOX` env var, which the Ledge runner sets to `true` for web requests, console commands and queue jobs in the sandbox, so code that can't depend on the plugin can check `getenv('LEDGE_SANDBOX')` directly. Guard side effects rather than whole features: everything you skip in the sandbox is something the update test no longer checks.
 
+### Sandbox email
+
+Ledge catches the email your site sends in the sandbox and shows it on the update run, so you can submit a form or place a test order in the preview and read the notification before you approve the pull request. Nothing is delivered: every mailer built on Craft's mailer (the app mailer, and a fresh one such as the one "Test email settings" builds) sends through a capture transport that writes each message to a file Ledge collects, and `send()` still returns `true`, so the site carries on as if it had sent. Attachments are listed by name, type and size; their contents are never read or kept. Signed or encrypted mail is kept as headers and recipients only. When Craft's `testToEmailAddress` is set, the capture shows the rewritten recipients. A message that can't be captured is discarded, never sent.
+
+Capture is on by default. To let sandbox mail go through your own mail settings instead (your own test inbox, through an environment override of your mail settings; without one it sends for real), turn it off:
+
+```php
+// config/ledge.php (committed, so the sandbox has it)
+return [
+    'sandboxEmailCapture' => false,
+];
+```
+
+or set `LEDGE_SANDBOX_EMAIL_CAPTURE=false` as an environment override on the site in Ledge. Setting it in production's environment also works once production runs this release: the acquired environment drops every other `LEDGE_*` variable but carries this one. The setting does nothing outside a sandbox.
+
+Mail is caught when it goes through a Yii or Craft mailer on the Symfony mailer bridge in the normal way. It is not caught when:
+
+- the mail is sent before Ledge loads: from a module bootstrapped in `config/app.php`, or from the `init()` of a plugin whose handle sorts before `ledge`;
+- code calls the Symfony mailer directly (`getSymfonyMailer()->send()` on Craft 4), or a mailer class overrides `send()`, `sendMessage()` or `beforeSend()` to deliver the mail itself;
+- another `beforeSend` handler swaps the transport back after Ledge's, or one on a mailer that isn't Craft's stops the event before Ledge's handler runs;
+- the mailer isn't on the Symfony bridge (Ledge counts these sends and leaves them alone), or the mail is sent without Craft's mailer at all, through a provider's API SDK, PHPMailer or PHP's `mail()`. Guard those with `Ledge::isSandbox()`.
+
 ## Acquire (automated update testing & backups)
 
 Beyond `/health`, Ledge can act as an **acquisition agent**: on a signed command from the Ledge service, the plugin produces an encrypted bundle of the site (a database dump — plus an environment + crawlable-URL manifest for update-test runs) and uploads it to object storage. This powers automated "does this update break the site?" testing and scheduled database backups.

@@ -14,12 +14,18 @@ namespace ledgehq\craftledge\acquire;
  *
  * The plugin's own auth material is always excluded regardless of operator
  * config: shipping it would let anyone with the bundle (or a compromised
- * runner) authenticate to this site's Ledge endpoints.
+ * runner) authenticate to this site's Ledge endpoints. The exact names in
+ * ALWAYS_ALLOW are the exception: settings a site may set in production for
+ * the sandbox to read, never credentials, and never a wildcard.
  */
 class ManifestBuilder
 {
     private const ALWAYS_DENY = [
         'LEDGE_*',
+    ];
+
+    private const ALWAYS_ALLOW = [
+        'LEDGE_SANDBOX_EMAIL_CAPTURE',
     ];
 
     /**
@@ -32,7 +38,6 @@ class ManifestBuilder
 
     public function build(array $env, array $facts): array
     {
-        $patterns = array_merge(self::ALWAYS_DENY, $this->denylist);
         $vars = [];
 
         foreach ($env as $name => $value) {
@@ -40,7 +45,11 @@ class ManifestBuilder
                 continue;
             }
 
-            if ($this->matchesAny($name, $patterns)) {
+            if (!in_array($name, self::ALWAYS_ALLOW, true) && $this->matchesAny($name, self::ALWAYS_DENY)) {
+                continue;
+            }
+
+            if ($this->matchesAny($name, $this->denylist)) {
                 continue;
             }
 
