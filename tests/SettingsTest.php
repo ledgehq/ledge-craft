@@ -237,6 +237,36 @@ final class SettingsTest extends TestCase
         $this->assertSame(0, $s->contentCacheTtl);
     }
 
+    public function testSecurityDefaults(): void
+    {
+        $s = Settings::fromConfig([]);
+
+        $this->assertTrue($s->isSecurityEnabled());
+        $this->assertSame('_ledge/security', $s->securityPath);
+        $this->assertSame(100000, $s->securityFileLimit);
+        $this->assertSame(20, $s->securityTimeBudget);
+    }
+
+    public function testSecurityOptionsFromEnvAndInvalidValues(): void
+    {
+        $this->env('LEDGE_SECURITY_ENABLED', 'false');
+        $this->env('LEDGE_SECURITY_PATH', '_ops/security');
+        $this->env('LEDGE_SECURITY_FILE_LIMIT', '5000');
+        $this->env('LEDGE_SECURITY_TIME_BUDGET', '45');
+
+        $s = Settings::fromConfig([]);
+
+        $this->assertFalse($s->isSecurityEnabled());
+        $this->assertSame('_ops/security', $s->securityPath);
+        $this->assertSame(5000, $s->securityFileLimit);
+        $this->assertSame(45, $s->securityTimeBudget);
+
+        $s = Settings::fromConfig(['securityFileLimit' => 10, 'securityTimeBudget' => 600]);
+
+        $this->assertSame(100000, $s->securityFileLimit);
+        $this->assertSame(20, $s->securityTimeBudget);
+    }
+
     public function testContentConfigBeatsEnv(): void
     {
         $this->env('LEDGE_CONTENT_ENABLED', 'true');

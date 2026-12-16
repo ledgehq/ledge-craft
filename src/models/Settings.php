@@ -104,6 +104,11 @@ class Settings extends Model
     public int $contentSampleLimit = 25;
     public int $contentCacheTtl = 3600;
 
+    public bool $securityEnabled = true;
+    public string $securityPath = '_ledge/security';
+    public int $securityFileLimit = 100000;
+    public int $securityTimeBudget = 20;
+
     public bool $acquireEnabled = false;
     public string $acquirePath = '_ledge/acquire';
     public ?string $ledgeBaseUrl = null;
@@ -256,6 +261,15 @@ class Settings extends Model
     }
 
     /**
+     * The security report endpoint is on by default. When disabled the route
+     * is not registered (404); that is how Ledge detects the feature is off.
+     */
+    public function isSecurityEnabled(): bool
+    {
+        return $this->securityEnabled;
+    }
+
+    /**
      * Whether a Ledge sandbox catches the email the site sends (on by
      * default). Only read where `LEDGE_SANDBOX` is set; off leaves mail to
      * the site's own mail settings, so without an override of those it
@@ -390,11 +404,13 @@ class Settings extends Model
         ];
 
         return [
-            [['endpointPath', 'acquirePath', 'urisPath', 'dependenciesPath', 'contentPath', 'keyHeader', 'queryKeyParam'], 'required'],
-            [['endpointPath', 'acquirePath', 'urisPath', 'dependenciesPath', 'contentPath', 'keyHeader', 'queryKeyParam'], 'string'],
+            [['endpointPath', 'acquirePath', 'urisPath', 'dependenciesPath', 'contentPath', 'securityPath', 'keyHeader', 'queryKeyParam'], 'required'],
+            [['endpointPath', 'acquirePath', 'urisPath', 'dependenciesPath', 'contentPath', 'securityPath', 'keyHeader', 'queryKeyParam'], 'string'],
             [['contentAltField'], 'match', 'pattern' => '/^\s*[a-zA-Z][a-zA-Z0-9_]*\s*$/'],
             [['contentSampleLimit'], 'integer', 'min' => 0, 'max' => self::MAX_CONTENT_SAMPLE_LIMIT],
             [['contentCacheTtl'], 'integer', 'min' => 0],
+            [['securityFileLimit'], 'integer', 'min' => 1000],
+            [['securityTimeBudget'], 'integer', 'min' => 5, 'max' => 120],
             [$percent, 'integer', 'min' => 1, 'max' => 100],
             [$counts, 'integer', 'min' => 0],
             [['queueStaleAfter', 'failedLoginsWindow', 'acquireMaxBundleBytes', 'acquireJobTtr', 'acquireJobPriority'], 'integer', 'min' => 1],

@@ -140,6 +140,18 @@ The health payload includes the same `hash` as `dependenciesHash`, so the servic
 
 Each image is counted once, in the primary site, however many sites you have. Samples are the newest affected images, up to `contentSampleLimit` (default 25) per list; `url` is `null` for volumes without public URLs. The report is cached for `contentCacheTtl` seconds (default 3600), so `generatedAt` is when it was computed. Limit the check to some volumes with `contentVolumes` (or `LEDGE_CONTENT_VOLUMES=images,photos`), change the path with `contentPath`, or turn it off with `contentEnabled` / `LEDGE_CONTENT_ENABLED=false`, which makes the route a 404.
 
+## Security report
+
+`GET /_ledge/security` (same shared key) feeds Ledge's Security page. It is read-only and not a health check: it never appears in `/health` and never changes the health status. It reports:
+
+- PHP files (`.php`, `.phtml`, `.phar` and similar, or names like `x.php.jpg`) in the web root and in local upload folders, with their size, modified time and sha256. A PHP file in Craft's published resources folder (`cpresources`) names the identical file under `vendor/` it was copied from, when there is one.
+- Database dumps (`.sql`, `.sql.gz`, `.dump`…), backups and leftover copies (`.bak`, `.old`, `.orig`, `.db`) and archives (`.zip`, `.tar.gz`…) in the web root and local upload folders, by name, size and modified time only; they are never opened. Precompressed static assets such as `app.js.gz` and `Thumbs.db` are left out.
+- `.htaccess`, `.user.ini` and `web.config` files, and only the lines in them that change how PHP runs (`auto_prepend_file`, `AddHandler`, `SetHandler`, `php_value` and similar).
+- The sha256 of the entry points (`web/index.php`, `craft`, `bootstrap.php`, `.htaccess`, `.user.ini`) and of your own templates, `config/*.php` and `modules/`, so Ledge can compare them with your repository. File contents are never sent.
+- Admin accounts (id, username, email, created, last login), PHP's `auto_prepend_file` / `auto_append_file`, and the deployed commit when `LEDGE_DEPLOY_SHA` or a `REVISION` file in the project root names it.
+
+Paths are relative to the project root. Symlinked folders are never followed, except package folders in `vendor/` (Composer path repositories) when matching published resources, and symlinked files are listed but never read. The report stops after `securityTimeBudget` seconds (default 20) or `securityFileLimit` entries per folder (default 100000), and `sections` says which parts finished (`ok`), were cut short (`partial`) or failed. Nothing is cached: every request builds a fresh report, one at a time, and a request while one is running gets `409` with `{"code": "scan_busy"}` and a `Retry-After` of `securityTimeBudget` seconds. Change the path with `securityPath`, or turn it off with `securityEnabled` / `LEDGE_SECURITY_ENABLED=false`, which makes the route a 404.
+
 ## Detecting a Ledge sandbox
 
 When Ledge tests an update, it runs a copy of your site in a sandbox. The sandbox keeps `CRAFT_ENVIRONMENT` set to `production`, so your config behaves exactly as it does on the live site. To hold back side effects there (email sent outside Craft's mailer, payments, CRM or ERP syncs, outgoing webhooks, scheduled imports, search indexing), check for the sandbox:

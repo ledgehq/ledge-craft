@@ -19,6 +19,7 @@ use ledgehq\craftledge\services\AcquireService;
 use ledgehq\craftledge\services\ContentService;
 use ledgehq\craftledge\services\DependenciesService;
 use ledgehq\craftledge\services\HealthService;
+use ledgehq\craftledge\services\SecurityService;
 use ledgehq\craftledge\services\UpdateInfoService;
 use ledgehq\craftledge\variables\LedgeVariable;
 use yii\base\Event;
@@ -30,6 +31,7 @@ use yii\base\Event;
  * @property-read AcquireService $acquire
  * @property-read DependenciesService $dependencies
  * @property-read ContentService $content
+ * @property-read SecurityService $security
  * @property-read UpdateInfoService $updateInfo
  */
 class Ledge extends Plugin
@@ -45,6 +47,7 @@ class Ledge extends Plugin
                 'acquire' => AcquireService::class,
                 'dependencies' => DependenciesService::class,
                 'content' => ContentService::class,
+                'security' => SecurityService::class,
                 'updateInfo' => UpdateInfoService::class,
             ],
         ];
@@ -111,12 +114,13 @@ class Ledge extends Plugin
         $dependenciesPath = $settings->isDependenciesEnabled() ? $settings->dependenciesPath : null;
         $urisPath = $settings->isUrisEnabled() ? $settings->urisPath : null;
         $contentPath = $settings->isContentEnabled() ? $settings->contentPath : null;
+        $securityPath = $settings->isSecurityEnabled() ? $settings->securityPath : null;
         $acquirePath = $settings->isAcquireEnabled() ? $settings->acquirePath : null;
 
         Event::on(
             UrlManager::class,
             UrlManager::EVENT_REGISTER_SITE_URL_RULES,
-            function(RegisterUrlRulesEvent $event) use ($endpointPath, $dependenciesPath, $urisPath, $contentPath, $acquirePath) {
+            function(RegisterUrlRulesEvent $event) use ($endpointPath, $dependenciesPath, $urisPath, $contentPath, $securityPath, $acquirePath) {
                 $event->rules[$endpointPath] = 'ledge/health/index';
                 if ($dependenciesPath !== null) {
                     $event->rules["GET {$dependenciesPath}"] = 'ledge/dependencies/index';
@@ -128,6 +132,10 @@ class Ledge extends Plugin
 
                 if ($contentPath !== null) {
                     $event->rules["GET {$contentPath}"] = 'ledge/content/index';
+                }
+
+                if ($securityPath !== null) {
+                    $event->rules["GET {$securityPath}"] = 'ledge/security/index';
                 }
 
                 if ($acquirePath !== null) {
