@@ -59,6 +59,7 @@ src/
 │   ├── ContentController.php      # Image alt text / filename titles (not a health check)
 │   ├── DependenciesController.php # Composer package inventory
 │   ├── HealthController.php       # /health endpoint
+│   ├── SecurityController.php     # Security report (files, admins, code hashes; not a health check)
 │   └── UrisController.php         # Public URL map (opt-in)
 ├── mail/
 │   ├── CaptureRecord.php          # Bounded JSON record of a captured sandbox email
@@ -67,12 +68,19 @@ src/
 │   ├── SandboxCaptureTransport.php # Symfony transport that writes to the spool, never sends
 │   ├── SandboxMailCapture.php     # Mailer event handlers, registered in Ledge::init() in a sandbox
 │   └── Ulid.php                   # Pure-PHP ULID (Craft 4 has no symfony/uid)
+├── security/
+│   ├── DeployCommit.php   # LEDGE_DEPLOY_SHA / REVISION file → deployed commit
+│   ├── FileRules.php      # Pure rules: PHP-capable names, server config directives, code files
+│   ├── FileScanner.php    # Bounded folder walks (no symlinked dirs), hashing
+│   ├── PathMap.php        # Absolute → project-relative / [volume:x] paths
+│   └── ScanBudget.php     # Shared time budget
 ├── models/
 │   └── Settings.php       # Plugin settings (Settings::fromConfig resolves config > env > default)
 ├── services/
     ├── AcquireService.php
     ├── ContentService.php      # Content checks report (cached counts + samples)
     ├── DependenciesService.php # Shared package inventory + hash
+    ├── SecurityService.php     # Security report (sections isolated, cached)
     └── HealthService.php  # Orchestrates all checks
 └── variables/
     └── LedgeVariable.php  # craft.ledge in Twig (isSandbox)

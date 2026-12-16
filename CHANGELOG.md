@@ -1,5 +1,12 @@
 # Release Notes for Ledge
 
+## 4.22.0 - 2026-12-16
+- Added a read-only `_ledge/security` endpoint, authenticated with your existing secret key, to feed Ledge's Security page without affecting `/health`. It never sends file contents, reporting only names, hashes, and the risky lines of server config files.
+- Scans the web root and local upload folders for PHP files and server config files (`.htaccess`, `.user.ini`, `web.config`). It also lists backup archives, backup copies, and database dumps in those folders by name, size, and date only, without ever reading them.
+- Hashes your entry points, templates, config, and modules so Ledge can compare them against your repository. It also reports admin accounts, PHP's `auto_prepend_file` and `auto_append_file` settings, and the deployed commit when `LEDGE_DEPLOY_SHA` or a `REVISION` file is present.
+- Each request builds a fresh, time-limited report with no caching. Only one scan runs at a time, and a second request while one is running gets a 409 with `Retry-After`.
+- On by default, and configurable with `securityEnabled`, `securityPath`, `securityFileLimit`, and `securityTimeBudget` (each with a `LEDGE_*` environment variable fallback). Disabling it removes the route so requests return 404.
+
 ## 4.21.0 - 2026-12-14
 - In a Ledge sandbox, the plugin now catches the email the site sends instead of letting it go out, so Ledge can show it on the update run. With `LEDGE_SANDBOX` set and the new `sandboxEmailCapture` setting on (the default), every mailer on the Symfony mailer bridge, the app mailer and fresh ones such as the one Craft's "Test email settings" builds, sends through a capture transport that writes each message as one JSON file to the directory the Ledge runner names in `LEDGE_SANDBOX_MAIL_DIR`. `send()` still returns `true`. Outside a sandbox, or with the setting off, nothing is registered and mail behaves as the site configures it
 - **Behavior change:** a site whose mailer sent real email from the sandbox (an SMTP or API transport in its email settings) no longer does while capture is on. Turn it off with `'sandboxEmailCapture' => false` in `config/ledge.php` or `LEDGE_SANDBOX_EMAIL_CAPTURE=false`, and sandbox mail goes through the site's own mail settings again

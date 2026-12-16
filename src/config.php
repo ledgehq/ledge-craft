@@ -85,6 +85,24 @@ return [
     // Seconds the counts are cached for. 0 = recompute on every request.
     // 'contentCacheTtl' => 3600,
 
+    // Security report for Ledge's Security page: PHP files in the web root
+    // and local upload folders, .htaccess / .user.ini / web.config files and
+    // the lines in them that change how PHP runs, hashes of the entry points
+    // and of the site's own templates, config and modules (for comparison
+    // with its repository), admin accounts, PHP's auto_prepend_file /
+    // auto_append_file, and the deployed commit when LEDGE_DEPLOY_SHA or a
+    // REVISION file says which. Read-only; file contents are never sent.
+    // Not a health check. On by default; when off the route is a 404.
+    // 'securityEnabled' => true,
+    // 'securityPath' => '_ledge/security',
+    // Files and folders walked per folder before the report stops (min 1000).
+    // 'securityFileLimit' => 100000,
+    // Seconds the report may take before it stops and reports itself
+    // incomplete (5-120). The report is built fresh on every request, one
+    // at a time; a request while one is running gets a 409 with this many
+    // seconds in Retry-After.
+    // 'securityTimeBudget' => 20,
+
     // ---------------------------------------------------------------------
     // Checks
     // ---------------------------------------------------------------------
